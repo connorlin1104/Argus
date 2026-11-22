@@ -134,7 +134,9 @@ enum EventSummarizer {
             - Never describe actions, behavior, or intent the facts don't \
               state: no walking up, checking, looking around, waiting, \
               circling, touching, taking anything, acting suspiciously. Stick \
-              to verbs like "was seen", "came within", "stayed in view".
+              to verbs like "was seen", "came within", "stayed in view". The \
+              one exception: a listed "movement pattern" fact is verified and \
+              may be restated in plain words.
             - Summarize the overall activity. Do NOT recite the timeline \
               entries one by one or give a clock offset for each appearance — \
               mention at most the closest approach or the longest stay.
@@ -273,6 +275,24 @@ enum EventSummarizer {
         }
         if !contextPhrases.isEmpty {
             lines.append("- seen with the person: \(contextPhrases.joined(separator: ", "))")
+            hasHumanFacts = true
+        }
+        // Movement patterns reconstructed from the enriched detection markers.
+        // Unlike the behavior tag, these ARE facts — the deterministic
+        // trajectory rules verified them — so the model may restate them.
+        // Legacy markers carry no positions and produce no lines.
+        var movementLines: [String] = []
+        for video in videos {
+            for line in BehaviorClassifier.movementNarrative(markers: video.markers)
+            where !movementLines.contains(line) {
+                movementLines.append(line)
+            }
+        }
+        // TUNING: cap so multi-camera events don't flood the prompt.
+        for line in movementLines.prefix(3) {
+            lines.append("- \(line)")
+        }
+        if !movementLines.isEmpty {
             hasHumanFacts = true
         }
         // Driver-reaction events: the moment of the honk / save anchors the

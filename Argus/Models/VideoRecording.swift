@@ -46,6 +46,17 @@ struct DetectionMarker: Codable, Hashable, Sendable {
     let kind: String
     /// Milliseconds from the start of this VideoRecording.
     let timestampMs: Int
+
+    // Normalized bbox center (x, y), bbox height (h), and estimated distance
+    // in meters (d), rounded by the analyzer to keep the JSON small. Only
+    // human markers carry these — they feed BehaviorClassifier's trajectory
+    // rules without re-running Vision. Optional with defaults so legacy
+    // marker JSON still decodes and DetectionMarker(kind:timestampMs:) call
+    // sites keep compiling.
+    var x: Float? = nil
+    var y: Float? = nil
+    var h: Float? = nil
+    var d: Float? = nil
 }
 
 extension VideoRecording {

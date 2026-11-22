@@ -126,6 +126,38 @@ struct TagChip: View {
     }
 }
 
+// MARK: - Behavior chip
+
+/// Tier 2 movement-pattern chip (EventBehavior raw value). Colors sit
+/// deliberately outside the tag palette (red/orange/yellow/blue/purple/gray)
+/// and the zone green / incomplete pink, so a behavior never reads as a tag.
+/// TEXT: keep labels in sync with EventBehavior.label.
+struct BehaviorChip: View {
+    let behavior: String
+    var body: some View {
+        let (label, color, symbol): (String, Color, String) = {
+            switch behavior {
+            case "walkedBy":   return ("Walked by", .mint, "figure.walk")
+            case "approached": return ("Approached", .cyan, "figure.walk.arrival")
+            case "inspected":  return ("Inspected", .indigo, "eye")
+            case "paced":      return ("Paced", .teal, "arrow.left.arrow.right")
+            case "returned":   return ("Returned", .brown, "arrow.uturn.backward")
+            default:           return (behavior.capitalized, .secondary, "figure.walk")
+            }
+        }()
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.caption2)
+            Text(label)
+                .font(.caption2.bold())
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .foregroundStyle(color)
+        .liquidGlassChip(tint: color)
+    }
+}
+
 // MARK: - Incomplete chip
 
 /// Shown on events whose import never finished analyzing (app quit mid-scan,

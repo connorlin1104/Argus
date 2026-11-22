@@ -79,6 +79,10 @@ struct SettingsView: View {
     @State private var plateScanNotice: String = ""
     @State private var showPlateScanNotice: Bool = false
 
+    @State private var isBehaviorScanning: Bool = false
+    @State private var behaviorScanNotice: String = ""
+    @State private var showBehaviorScanNotice: Bool = false
+
     @AppStorage(ArgusApp.iCloudSyncDefaultsKey)
     private var iCloudSyncEnabled: Bool = false
 
@@ -164,6 +168,28 @@ struct SettingsView: View {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(plateScanNotice)
+            }
+            // BUTTON: re-scan event clips whose markers predate behavior
+            // classification (no stored positions) so existing events pick up
+            // movement-pattern chips. Always responds: with nothing to scan,
+            // the tap says so.
+            Button {
+                handleBehaviorScanTap()
+            } label: {
+                if isBehaviorScanning {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Analyzing event clips…")
+                    }
+                } else {
+                    Label("Analyze Behaviors in Event Clips", systemImage: "figure.walk.motion")
+                }
+            }
+            .disabled(isBehaviorScanning)
+            .alert("Behavior Analysis", isPresented: $showBehaviorScanNotice) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(behaviorScanNotice)
             }
             // BUTTON: re-queue incomplete events through the normal
             // post-import scan + summary pipeline.
@@ -546,6 +572,62 @@ struct SettingsView: View {
                 }
             }
             isPlateScanning = false
+            refreshCounts()
+        }
+    }
+
+    /// Re-scan event-covering clips whose markers carry no position data —
+    /// either never analyzed, or analyzed before behavior classification
+    /// existed. The re-scan overwrites markers (now position-enriched),
+    /// unions behaviors onto events, and only touches placeholder summaries,
+    /// so running it repeatedly is safe.
+    private func handleBehaviorScanTap() {
+        guard !isBehaviorScanning else { return }
+        guard !VideoAnalyzer.shared.isAnalyzing else {
+            behaviorScanNotice = "A video scan is already running — check the Videos tab for its progress."
+            showBehaviorScanNotice = true
+            return
+        }
+        let allClips = (try? modelContext.fetch(FetchDescriptor<VideoRecording>())) ?? []
+        let timestamps = fetchAllEvents().map(\.timestamp)
+        let candidates = allClips.filter { clip in
+            guard timestamps.contains(where: {
+                EventClipMatcher.covers(start: clip.startTime, end: clip.endTime, timestamp: $0)
+            }) else { return false }
+            if clip.markersJSON.isEmpty { return true }
+            // Legacy scan: human markers without positions can't feed the
+            // trajectory rules. Clips with no human markers have nothing to
+            // classify and are skipped.
+            return clip.markers.contains { $0.kind == "human" && $0.x == nil }
+        }
+        guard !candidates.isEmpty else {
+            behaviorScanNotice = "Every clip covering an event has already been analyzed for behaviors."
+            showBehaviorScanNotice = true
+            return
+        }
+        // Clips still referencing a detached drive can't be decoded — count
+        // them for the notice instead of letting them fail silently.
+        let scannable = candidates.filter { BookmarkResolver.resolveURL(for: $0) != nil }
+        let unreachable = candidates.count - scannable.count
+        guard !scannable.isEmpty else {
+            behaviorScanNotice = "\(unreachable) clip\(unreachable == 1 ? " is" : "s are") on a drive that isn't connected — plug it in and run this again."
+            showBehaviorScanNotice = true
+            return
+        }
+        isBehaviorScanning = true
+        var notice = "Analyzing \(scannable.count) clip\(scannable.count == 1 ? "" : "s") for movement patterns. Progress shows in the Videos tab."
+        if unreachable > 0 {
+            notice += " \(unreachable) clip\(unreachable == 1 ? " is" : "s are") on a drive that isn't connected and will be skipped — plug it in and run this again."
+        }
+        behaviorScanNotice = notice
+        showBehaviorScanNotice = true
+        Task {
+            await VideoAnalysisRunner.runAnalysis(
+                videos: scannable,
+                analyzer: VideoAnalyzer.shared,
+                modelContext: modelContext
+            )
+            isBehaviorScanning = false
             refreshCounts()
         }
     }

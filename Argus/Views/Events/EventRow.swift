@@ -129,6 +129,15 @@ struct EventRow: View {
                 )
             }
             if event.tag != "unknown" { TagChip(tag: event.tag) }
+            // Movement-pattern chips on one row, capped so a busy clip can't
+            // flood the list. A behavior matching the tag (only "approached")
+            // is dropped — two Approached chips side by side read as a bug.
+            let rowBehaviors = Array(event.behaviorList.filter { $0 != event.tag }.prefix(3))
+            if !rowBehaviors.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(rowBehaviors, id: \.self) { BehaviorChip(behavior: $0) }
+                }
+            }
             if event.analysisIncomplete { IncompleteChip() }
             EventPlateChips(event: event, watchlist: watchlist)
         }

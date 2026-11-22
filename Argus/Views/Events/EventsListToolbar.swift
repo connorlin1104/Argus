@@ -89,6 +89,7 @@ struct EventsFilterMenu: ToolbarContent {
     @Binding var favoritesOnly: Bool
     @Binding var showArchived: Bool
     @Binding var tagFilter: String
+    @Binding var behaviorFilter: String
     @Binding var sortMode: EventsListFilterState.SortMode
 
     var body: some ToolbarContent {
@@ -103,6 +104,13 @@ struct EventsFilterMenu: ToolbarContent {
                     // TEXT: tag options — keep in sync with TagChip switch
                     ForEach(["touched", "lingered", "approached", "passing", "vehicle", "noise", "unknown"], id: \.self) { t in
                         Text(t.capitalized).tag(t)
+                    }
+                }
+                Picker("Behavior", selection: $behaviorFilter) {
+                    Text("All").tag("all")
+                    // TEXT: behavior options — labels come from EventBehavior
+                    ForEach(EventBehavior.allCases, id: \.rawValue) { behavior in
+                        Text(behavior.label).tag(behavior.rawValue)
                     }
                 }
                 Picker("Sort by", selection: $sortMode) {

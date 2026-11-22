@@ -44,6 +44,10 @@ enum SmartFilter: String, CaseIterable, Identifiable {
 final class EventsListFilterState {
     var searchText: String = ""
     var tagFilter: String = "all"
+    /// EventBehavior raw value, or "all". Matched in memory in
+    /// filteredEvents — another clause in the @Query #Predicate pushed the
+    /// macro expansion past the type-checker's limit.
+    var behaviorFilter: String = "all"
     var sortMode: SortMode = .newest
     var favoritesOnly: Bool = false
     var showArchived: Bool = false

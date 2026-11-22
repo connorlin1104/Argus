@@ -33,6 +33,11 @@ final class Event {
     /// (plate-like words in the AI summary are only a legacy fallback).
     var plateText: String = ""
 
+    /// Space-separated EventBehavior raw values observed in this event's
+    /// clips (same multi-value storage as plateText). Unioned across cameras
+    /// and re-scans by VideoAnalysisRunner, never overwritten.
+    var behaviors: String = ""
+
     /// Reverse-geocoded street address (cached after the first lookup).
     var address: String = ""
 
@@ -85,5 +90,12 @@ final class Event {
         self.interestingnessScore = interestingnessScore
         self.tag = tag
         self.summary = summary
+    }
+}
+
+extension Event {
+    /// The behaviors string split back into raw values.
+    var behaviorList: [String] {
+        behaviors.split(separator: " ").map(String.init)
     }
 }

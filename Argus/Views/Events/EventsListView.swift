@@ -217,15 +217,25 @@ private struct EventsListRoot: View {
     /// Free-text search over the already query-filtered set. This is the only
     /// remaining in-memory pass.
     var filteredEvents: [Event] {
+        let base: [Event]
         // AI results (Return pressed): keep the model's ranked order, mapped
         // through the live query so chip/archive filters still apply — an
         // event the current chips exclude silently drops from the AI list.
         if let ids = filterState.aiResultIDs {
             let byID = Dictionary(uniqueKeysWithValues: events.map { ($0.persistentModelID, $0) })
-            return ids.compactMap { byID[$0] }
+            base = ids.compactMap { byID[$0] }
+        } else if filterState.searchText.isEmpty {
+            base = events
+        } else {
+            base = events.filter { EventSearchMatcher.matches(event: $0, query: filterState.searchText) }
         }
-        guard !filterState.searchText.isEmpty else { return events }
-        return events.filter { EventSearchMatcher.matches(event: $0, query: filterState.searchText) }
+        // Behavior filter runs in memory, not in the @Query #Predicate —
+        // adding an eighth clause there pushed the macro expansion past the
+        // type-checker's limit. Exact element match, applied to AI results
+        // and keyword results alike.
+        let behaviorFilter = filterState.behaviorFilter
+        guard behaviorFilter != "all" else { return base }
+        return base.filter { $0.behaviorList.contains(behaviorFilter) }
     }
 
     private var hasAnyEvents: Bool { !anyEvent.isEmpty }
@@ -794,6 +804,7 @@ private struct EventsListRoot: View {
                 favoritesOnly: $filterState.favoritesOnly,
                 showArchived: $filterState.showArchived,
                 tagFilter: $filterState.tagFilter,
+                behaviorFilter: $filterState.behaviorFilter,
                 sortMode: $filterState.sortMode
             )
         }

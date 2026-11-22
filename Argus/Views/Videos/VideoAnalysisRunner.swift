@@ -144,11 +144,22 @@ enum VideoAnalysisRunner {
         let detections = scan.detections
         let summary = VideoAnalyzer.summarize(detections: detections)
         let tag = classifyEventTag(summary)
+        let behaviors = BehaviorClassifier.classify(detections: detections)
         let (startTime, cameraName) = parseFilename(video.url.lastPathComponent)
 
         // Persist detection markers so the scrubber can show them later.
-        let markers = detections.map {
-            DetectionMarker(kind: $0.kind.rawValue, timestampMs: $0.timestampMs)
+        // Human markers also carry their bbox center/height and distance
+        // (rounded to keep the JSON small) so the summarizer can rebuild the
+        // movement narrative from storage without re-running Vision.
+        let markers = detections.map { d -> DetectionMarker in
+            var marker = DetectionMarker(kind: d.kind.rawValue, timestampMs: d.timestampMs)
+            if d.kind == .human {
+                marker.x = roundedF(d.bbox.midX, places: 3)
+                marker.y = roundedF(d.bbox.midY, places: 3)
+                marker.h = roundedF(d.bbox.height, places: 3)
+                marker.d = d.estimatedDistanceMeters.map { roundedF($0, places: 1) }
+            }
+            return marker
         }
         video.setMarkers(markers)
         // Carried items / companions seen alongside people — the summarizer
@@ -169,6 +180,20 @@ enum VideoAnalysisRunner {
                                            inWindow: wideWindow,
                                            modelContext: modelContext) {
                 merge(plateReads: plateReads, into: existing)
+                do { try modelContext.save() } catch { print("save failed: \(error)") }
+            }
+        }
+
+        // Behaviors attach to the event this clip covers — the clip-cover
+        // window, not the wide plate window, so a neighboring event can't
+        // pick up another minute's movement pattern.
+        if !behaviors.isEmpty, let startTime {
+            let coverWindow = startTime...EventClipMatcher.latestEventTimestamp(after: video.endTime)
+            if let covered = nearestEvent(toClipFrom: startTime,
+                                          through: video.endTime,
+                                          inWindow: coverWindow,
+                                          modelContext: modelContext) {
+                merge(behaviors: behaviors, into: covered)
                 do { try modelContext.save() } catch { print("save failed: \(error)") }
             }
         }
@@ -230,6 +255,9 @@ enum VideoAnalysisRunner {
                     tag: tag
                 )
                 merge(plateReads: plateReads, into: event)
+                // The cover-window block above found no event to enrich
+                // because this one didn't exist yet.
+                merge(behaviors: behaviors, into: event)
                 if EventSummarizer.isAvailable {
                     event.summary = await EventSummarizer.summarize(
                         event: event,
@@ -262,6 +290,30 @@ enum VideoAnalysisRunner {
             reads.append(read.replacingOccurrences(of: " ", with: ""))
         }
         event.plateText = reads.joined(separator: " ")
+    }
+
+    /// Union new behaviors into the event's stored set, ordered by the
+    /// enum's case order so re-scans produce a stable string.
+    @MainActor
+    private static func merge(behaviors: Set<EventBehavior>, into event: Event) {
+        guard !behaviors.isEmpty else { return }
+        let union = Set(event.behaviorList.compactMap(EventBehavior.init(rawValue:)))
+            .union(behaviors)
+        event.behaviors = EventBehavior.allCases
+            .filter(union.contains)
+            .map(\.rawValue)
+            .joined(separator: " ")
+    }
+
+    /// Float rounding for marker fields — markers serialize to JSON, so
+    /// trimming decimals keeps markersJSON compact.
+    private static func roundedF(_ value: Double, places: Int) -> Float {
+        let scale = pow(10.0, Double(places))
+        return Float((value * scale).rounded() / scale)
+    }
+
+    private static func roundedF(_ value: CGFloat, places: Int) -> Float {
+        roundedF(Double(value), places: places)
     }
 
     /// The event whose timestamp sits closest to the clip's own recording

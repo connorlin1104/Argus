@@ -79,6 +79,11 @@ enum EvidencePackageRenderer {
             metadata.append(("Trigger", EventSummarizer.humanizeReason(event.reason)))
         }
         if event.tag != "unknown" { metadata.append(("Behavior", event.tag.capitalized)) }
+        // Tier 2 movement patterns; a behavior matching the tag is dropped so
+        // the report never lists Approached twice.
+        let noted = event.behaviorList.filter { $0 != event.tag }
+            .compactMap { EventBehavior(rawValue: $0)?.label }
+        if !noted.isEmpty { metadata.append(("Also noted", noted.joined(separator: ", "))) }
         if event.interestingnessScore > 0 {
             metadata.append(("Activity", ScoreBadge.label(for: event.interestingnessScore)))
         }

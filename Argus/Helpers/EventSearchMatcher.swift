@@ -42,7 +42,12 @@ enum EventSearchMatcher {
     static func haystack(for event: Event) -> [String] {
         let fields: [String] = [
             event.city, event.reason, event.zone, event.summary, event.address,
-            event.tag, event.camera, event.notes, event.customName, event.plateText
+            event.tag, event.camera, event.notes, event.customName, event.plateText,
+            // Behaviors twice: raw values ("walkedby paced") plus their labels
+            // ("walked by paced") so natural phrasing matches too.
+            event.behaviors,
+            event.behaviorList.compactMap { EventBehavior(rawValue: $0)?.label }
+                .joined(separator: " ")
         ]
         return fields.filter { !$0.isEmpty }.map { $0.lowercased() }
     }
