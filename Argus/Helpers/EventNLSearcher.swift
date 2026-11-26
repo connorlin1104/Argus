@@ -245,6 +245,23 @@ enum EventNLSearcher {
         return String(prefix) + "…"
     }
 
+    /// Prepend candidates whose tag or behaviors confirm a plan tag, then
+    /// the model's ranking minus duplicates. A plan-tag hit is a
+    /// deterministic classification — the rerank model may order the rest
+    /// but must not veto these (observed on-device: for someone who walked
+    /// past, greedy reranking skipped the one line that literally said
+    /// walked past without stopping). Anchor order is prefilter order,
+    /// i.e. score then recency.
+    static func anchored(_ ranked: [PersistentIdentifier],
+                         shortlist: [Candidate],
+                         plan: Plan) -> [PersistentIdentifier] {
+        let anchors = shortlist.filter {
+            plan.tags.contains($0.tag)
+                || $0.behaviors.contains(where: plan.tags.contains)
+        }.map(\.id)
+        return anchors + ranked.filter { !anchors.contains($0) }
+    }
+
     /// Model indices → candidate IDs: out-of-range dropped, duplicates
     /// deduped, order preserved.
     static func mapIndices(_ indices: [Int],
@@ -292,7 +309,9 @@ enum EventNLSearcher {
             if let ranked = (await withTimeout(seconds: 15) {
                 await rerank(query: query, shortlist: shortlist)
             }) ?? nil {
-                return Task.isCancelled ? [] : ranked
+                return Task.isCancelled
+                    ? []
+                    : anchored(ranked, shortlist: shortlist, plan: merged)
             }
         }
         #endif
@@ -389,9 +408,11 @@ extension EventNLSearcher {
         let session = LanguageModelSession(instructions: """
             You match a search query against a numbered list of dashcam \
             security events. Return the index numbers of the events that \
-            match the query's meaning, most relevant first. Include only \
-            events that actually relate to the query; return no indices \
-            when none do.
+            match the query's meaning, most relevant first. Some lines \
+            carry verified movement labels — walked by, approached, \
+            inspected, paced, returned — which outweigh the summary text \
+            when the query describes movement. Include only events that \
+            actually relate to the query; return no indices when none do.
             """)
         let prompt = """
         Query: \(query)

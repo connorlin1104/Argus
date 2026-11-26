@@ -250,6 +250,45 @@ struct EventNLSearcherTests {
         #expect(clipped == "aaa bbb…")
     }
 
+    // MARK: - Anchoring
+
+    @Test func anchoredPrependsConfirmedMatchesTheModelDropped() {
+        // The rerank model skipped the one event whose behaviors confirm
+        // the plan tag (observed on-device) — anchoring must restore it
+        // ahead of the model's picks.
+        let pacer = event(behaviors: "walkedBy paced")
+        let stander = event(summary: "A person stood still.")
+        let pool = candidates([pacer, stander])
+        var plan = EventNLSearcher.Plan()
+        plan.tags = ["paced"]
+        let result = EventNLSearcher.anchored([pool[1].id],
+                                              shortlist: pool, plan: plan)
+        #expect(result == [pool[0].id, pool[1].id])
+    }
+
+    @Test func anchoredNeverDuplicatesRankedAnchors() {
+        // An event the model DID rank and that also anchors appears once,
+        // in the anchor slot.
+        let approacher = event(tag: "approached", behaviors: "approached")
+        let other = event(summary: "A vehicle passed.")
+        let pool = candidates([approacher, other])
+        var plan = EventNLSearcher.Plan()
+        plan.tags = ["approached"]
+        let result = EventNLSearcher.anchored([pool[1].id, pool[0].id],
+                                              shortlist: pool, plan: plan)
+        #expect(result == [pool[0].id, pool[1].id])
+    }
+
+    @Test func anchoredLeavesTaglessPlansAlone() {
+        // No plan tags → no anchors → the model's order passes through.
+        let pool = candidates([event(), event(behaviors: "paced")])
+        let ranked = [pool[0].id]
+        let result = EventNLSearcher.anchored(ranked,
+                                              shortlist: pool,
+                                              plan: EventNLSearcher.Plan())
+        #expect(result == ranked)
+    }
+
     // MARK: - Index mapping
 
     @Test func mapIndicesDropsJunkAndPreservesOrder() {
