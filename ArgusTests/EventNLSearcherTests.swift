@@ -55,6 +55,49 @@ struct EventNLSearcherTests {
         #expect(plan.timeOfDay == nil)
     }
 
+    // MARK: - Plan corroboration
+
+    @Test func corroboratedDropsUncuedTimeFilters() {
+        // The model invents timeOfDay/daysBack on queries that mention
+        // neither (observed on-device: every behavior query came back
+        // morning). Without a time cue in the query, both are dropped.
+        var plan = EventNLSearcher.Plan(terms: ["walked"])
+        plan.timeOfDay = .morning
+        plan.daysBack = 1
+        let vetted = EventNLSearcher.corroborated(
+            plan, query: "someone who walked past")
+        #expect(vetted.timeOfDay == nil)
+        #expect(vetted.daysBack == nil)
+        #expect(vetted.terms == ["walked"])
+    }
+
+    @Test func corroboratedKeepsCuedTimeFilters() {
+        var plan = EventNLSearcher.Plan()
+        plan.timeOfDay = .night
+        plan.daysBack = 7
+        // "night" cues the band (punctuation stripped); the digit cues the
+        // window.
+        let vetted = EventNLSearcher.corroborated(
+            plan, query: "who came by at night in the past 7 days?")
+        #expect(vetted.timeOfDay == .night)
+        #expect(vetted.daysBack == 7)
+
+        // Word-only timeframe, no digit.
+        var weekly = EventNLSearcher.Plan()
+        weekly.daysBack = 7
+        #expect(EventNLSearcher.corroborated(
+            weekly, query: "people from last week").daysBack == 7)
+    }
+
+    @Test func corroboratedIgnoresSpatialPast() {
+        // "walked past" and "drove past" are spatial — "past" alone must
+        // not justify a days-back window.
+        var plan = EventNLSearcher.Plan()
+        plan.daysBack = 1
+        #expect(EventNLSearcher.corroborated(
+            plan, query: "cars that drove past slowly").daysBack == nil)
+    }
+
     // MARK: - Scoring
 
     @Test func scoreCountsTermsTagsAndRawMatch() {

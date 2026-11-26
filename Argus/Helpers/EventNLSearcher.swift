@@ -129,6 +129,40 @@ enum EventNLSearcher {
             .map(String.init)
     }
 
+    /// Query words that justify a time-of-day band in the plan.
+    private static let timeOfDayCues: Set<String> = [
+        "night", "tonight", "overnight", "midnight", "evening", "morning",
+        "afternoon", "noon", "am", "pm", "dawn", "dusk", "sunrise", "sunset"
+    ]
+    /// Query words that justify a days-back window (besides any digit).
+    /// "past"/"last" alone are NOT cues — "walked past" is spatial.
+    private static let daysBackCues: Set<String> = [
+        "today", "yesterday", "week", "weeks", "day", "days",
+        "month", "months", "hour", "hours", "recent", "recently"
+    ]
+
+    /// The plan's time fields are HARD filters in prefilter, and the model
+    /// invents them: behavior queries like "someone who walked past" came
+    /// back timeOfDay: morning (and daysBack: 1) in on-device runs despite
+    /// the never-invent instruction, silently dropping every non-morning
+    /// event. Keep a time filter only when the query itself contains a time
+    /// cue. Terms and tags pass through — they can only affect ranking.
+    static func corroborated(_ plan: Plan, query: String) -> Plan {
+        var plan = plan
+        let queryTokens = Set(tokens(in: query).map {
+            $0.trimmingCharacters(in: .punctuationCharacters)
+        })
+        if plan.timeOfDay != nil, queryTokens.isDisjoint(with: timeOfDayCues) {
+            plan.timeOfDay = nil
+        }
+        let hasDigit = query.contains(where: \.isNumber)
+        if plan.daysBack != nil, !hasDigit,
+           queryTokens.isDisjoint(with: daysBackCues) {
+            plan.daysBack = nil
+        }
+        return plan
+    }
+
     /// Term hits count 1 each; a matching behavior tag counts extra because
     /// it's a confirmed classification, not prose luck; a raw-query match
     /// (plates especially) outranks both.
@@ -239,7 +273,8 @@ enum EventNLSearcher {
             plan = (await withTimeout(seconds: 15) { await generatePlan(query: query) }) ?? nil
         }
         #endif
-        var merged = plan ?? fallbackPlan(query: query)
+        var merged = plan.map { corroborated($0, query: query) }
+            ?? fallbackPlan(query: query)
         // Union the raw tokens so a literal the model dropped (a plate, an
         // exact word) still scores.
         for token in tokens(in: query) where !merged.terms.contains(token) {
