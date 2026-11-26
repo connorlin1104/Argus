@@ -20,6 +20,7 @@ struct EventNLSearcherTests {
     private func event(summary: String = "",
                        tag: String = "unknown",
                        plateText: String = "",
+                       behaviors: String = "",
                        timestamp: Date = Date(timeIntervalSince1970: 1_700_000_000)) -> Event {
         let event = Event(source: "Tesla", camera: "front", city: "Austin",
                           estLatitude: "30.0", estLongitude: "-97.0",
@@ -28,6 +29,7 @@ struct EventNLSearcherTests {
         event.summary = summary
         event.tag = tag
         event.plateText = plateText
+        event.behaviors = behaviors
         return event
     }
 
@@ -70,6 +72,24 @@ struct EventNLSearcherTests {
                                          tag: "lingered")],
                                   query: "zzzqqq")[0]
         #expect(EventNLSearcher.score(lingerer, plan: tagged) == 4)
+    }
+
+    @Test func scoreCountsBehaviorMatches() {
+        // A plan tag that names a movement pattern scores against
+        // Event.behaviors, not just the single tag field.
+        let inspector = candidates([event(behaviors: "approached inspected")],
+                                   query: "zzzqqq")[0]
+        var plan = EventNLSearcher.Plan()
+        plan.tags = ["inspected"]
+        #expect(EventNLSearcher.score(inspector, plan: plan) == 2)
+
+        // approached exists as both a tag and a behavior — the bonuses stack.
+        var both = EventNLSearcher.Plan()
+        both.tags = ["approached"]
+        let approacher = candidates([event(tag: "approached",
+                                           behaviors: "approached")],
+                                    query: "zzzqqq")[0]
+        #expect(EventNLSearcher.score(approacher, plan: both) == 4)
     }
 
     @Test func rawQueryMatchOutranksTermHits() {
@@ -162,6 +182,16 @@ struct EventNLSearcherTests {
         #expect(!lines[1].contains("wor…"))
     }
 
+    @Test func promptLinesIncludeBehaviorLabels() {
+        // The rerank model sees behaviors as plain labels even when the
+        // summary is a placeholder — that's all it has to match phrases
+        // like came up close and paused.
+        let pool = candidates([event(tag: "touched",
+                                     behaviors: "walkedBy inspected")])
+        let lines = EventNLSearcher.promptLines(for: pool)
+        #expect(lines[0].contains("walked by, inspected"))
+    }
+
     @Test func placeholderSummariesNeverReachThePrompt() {
         // Empty summaries are placeholders; the candidate line carries the
         // metadata only.
@@ -190,9 +220,11 @@ struct EventNLSearcherTests {
 
     @Test func makeCandidatesMirrorsSearchFields() {
         let source = event(summary: "A person approached the car.",
-                           tag: "approached", plateText: "8SNY185")
+                           tag: "approached", plateText: "8SNY185",
+                           behaviors: "approached inspected")
         source.customName = "Parking lot visitor"
         let snapshot = candidates([source], query: "austin")[0]
+        #expect(snapshot.behaviors == ["approached", "inspected"])
         #expect(snapshot.haystack.contains("austin"))
         #expect(snapshot.haystack.contains("a person approached the car."))
         #expect(snapshot.haystack.contains("parking lot visitor"))

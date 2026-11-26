@@ -41,6 +41,9 @@ enum EventNLSearcher {
         let summary: String
         /// Lowercased searchable fields (EventSearchMatcher's haystack).
         let haystack: [String]
+        /// EventBehavior raw values from Event.behaviors — scored against
+        /// plan tags and shown to the rerank model as labels.
+        let behaviors: [String]
         /// Whether EventSearchMatcher matches the raw query — keeps literal
         /// hits (plates especially) ranked even if the model drops them.
         let matchesRawQuery: Bool
@@ -106,6 +109,7 @@ enum EventNLSearcher {
                 camera: TeslaCamera.displayName(for: event.camera),
                 summary: EventSummarizer.isPlaceholderSummary(event.summary) ? "" : event.summary,
                 haystack: EventSearchMatcher.haystack(for: event),
+                behaviors: event.behaviorList,
                 matchesRawQuery: EventSearchMatcher.matches(event: event, query: query)
             )
         }
@@ -135,6 +139,10 @@ enum EventNLSearcher {
             score += 1
         }
         if plan.tags.contains(candidate.tag) { score += 2 }
+        // Movement-pattern behaviors are confirmed classifications too.
+        // Stacks with the tag bonus only for approached, which exists on
+        // both sides — double evidence, fair double score.
+        if candidate.behaviors.contains(where: plan.tags.contains) { score += 2 }
         if candidate.matchesRawQuery { score += 3 }
         return score
     }
@@ -170,7 +178,7 @@ enum EventNLSearcher {
     }
 
     /// Numbered compact lines for the stage-2 prompt:
-    /// `3 | Nov 12, 2025 at 9:41 PM | lingered | Rear | A person stayed…`
+    /// `3 | Nov 12, 2025 at 9:41 PM | lingered | walked by, inspected | Rear | A person stayed…`
     static func promptLines(for candidates: [Candidate]) -> [String] {
         candidates.enumerated().map { index, candidate in
             var parts = [
@@ -178,6 +186,13 @@ enum EventNLSearcher {
                 candidate.timestamp.formatted(date: .abbreviated, time: .shortened)
             ]
             if candidate.tag != "unknown" { parts.append(candidate.tag) }
+            // Behaviors as plain labels so the model can match phrases like
+            // "came up close and paused" even when the summary is missing.
+            let behaviorLabels = candidate.behaviors
+                .compactMap { EventBehavior(rawValue: $0)?.label.lowercased() }
+            if !behaviorLabels.isEmpty {
+                parts.append(behaviorLabels.joined(separator: ", "))
+            }
             if !candidate.camera.isEmpty { parts.append(candidate.camera) }
             parts.append(candidate.summary.isEmpty
                          ? "(no summary)"
@@ -277,6 +292,9 @@ extension EventNLSearcher {
     @Generable(description: "A detected behavior kind")
     enum SearchTag {
         case touched, lingered, approached, passing, vehicle, noise
+        // Movement patterns — spellings must stay EventBehavior raw values,
+        // since score() matches them against Candidate.behaviors.
+        case walkedBy, inspected, paced, returned
     }
 
     @Generable(description: "A part of the day")
@@ -298,6 +316,9 @@ extension EventNLSearcher {
             Convert a search query about Tesla dashcam security events into \
             a search plan. Event summaries describe people and vehicles seen \
             near a parked car by its Front, Rear, Left, and Right cameras. \
+            Events may carry movement-pattern tags: walkedBy means passed \
+            without stopping, inspected means came close and paused, paced \
+            means back and forth, returned means left and came back. \
             Extract only what the query states — never invent a timeframe, \
             tag, or time of day the query doesn't mention.
             """)
