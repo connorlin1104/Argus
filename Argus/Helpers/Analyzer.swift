@@ -197,6 +197,15 @@ class VideoAnalyzer {
     }
 
     func endBatch() {
+        // Only worth a ping if the user walked away mid-batch — they can
+        // already see the progress chip when Argus is frontmost.
+        if completedVideos > 0 {
+            let clips = completedVideos == 1 ? "1 clip" : "\(completedVideos) clips"
+            ArgusNotifier.shared.post(.analysisFinished,
+                                      title: "Analysis finished",
+                                      body: "Argus finished analyzing \(clips).",
+                                      onlyWhenInactive: true)
+        }
         isAnalyzing = false
         batchStartedAt = nil
         currentTaskLabel = ""

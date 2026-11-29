@@ -8,6 +8,7 @@
 //  Sub-components:
 //   - SettingsGeofenceSection — list + add + "Suggest Home"
 //   - WatchlistSection        — manage plate watchlist
+//   - SettingsNotificationsSection — notification toggle + test button
 //   - GeofencePickerSheet     — the "Add zone" modal sheet
 //
 //  Search keywords: UI:settings, TEXT:settings, BUTTON:settings
@@ -96,6 +97,7 @@ struct SettingsView: View {
                 SettingsGeofenceSection(showPicker: $showPicker)
                 WatchlistSection(showAddSheet: $showAddPlate)
                 analysisSection
+                SettingsNotificationsSection()
                 storageSection
                 deleteSection
                 iCloudSection

@@ -103,6 +103,9 @@ struct ArgusApp: App {
         // Privacy: remove share/export video copies staged in the temp dir
         // by previous sessions (see EventFileVendor.sweepStaleStaging).
         EventFileVendor.sweepStaleStaging()
+        // Install the notification delegate early so banners show even
+        // while Argus is frontmost.
+        ArgusNotifier.shared.configure()
     }
 
     var body: some Scene {
