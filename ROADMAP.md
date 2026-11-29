@@ -4,14 +4,12 @@ Prioritized outline for upcoming releases. Each tier gets expanded into a
 concrete implementation plan (files to touch, data flow, tests) when we
 start it — this document is the ordering, not the design.
 
-Status: 1.1 approved and released (Nov 2026). 1.2 (Tier 0 fixes +
-Evidence Package + natural-language search) is fully verified. Tier 2
-behavior classification was built on top of it (Nov 2026) and passed its
-manual test round; 1.2 and Tier 2 ship together to App Store review
-(include a sample footage zip in the review notes). Remaining untested
-paths all need the Tesla drive on hand: behavior backfill scan, its
-detached-drive alert, idempotent re-run, and the detached-drive export
-warning.
+Status: 1.2 (build 4) approved and live on the App Store (Nov 2026),
+shipping Tier 0 fixes, Evidence Package export, natural-language search,
+and Tier 2 behavior classification. Remaining untested paths all need
+the Tesla drive on hand: behavior backfill scan, its detached-drive
+alert, idempotent re-run, and the detached-drive export warning. Next
+up: pick from Tier 2 #4 (re-ID spike), Tier 3, or Tier 4.
 
 ## Tier 0 — Bug fixes (shipped in 1.2)
 
@@ -36,7 +34,7 @@ vector CGContext PDF; stills picked from persisted detection markers
 
 ## Tier 2 — Smarter detection (the moat)
 
-3. **Behavior classification** — DONE (ships with 1.2). Deterministic
+3. **Behavior classification** — DONE (shipped in 1.2). Deterministic
    trajectory rules (`BehaviorClassifier`) over per-frame human bbox
    samples classify walked by / approached / inspected / paced /
    returned. Behaviors persist on `Event.behaviors`, surface as chips, a
