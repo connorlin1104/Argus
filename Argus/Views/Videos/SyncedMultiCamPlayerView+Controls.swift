@@ -98,6 +98,17 @@ extension SyncedMultiCamPlayerView {
                 .allowsHitTesting(false)
             }
 
+            // BUTTON: toggle detected-person movement paths on the tiles.
+            Button {
+                showTrajectoryPaths.toggle()
+            } label: {
+                Image(systemName: "figure.walk.motion")
+                    .foregroundStyle(showTrajectoryPaths ? Color.red : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help(showTrajectoryPaths ? "Hide movement paths (P)" : "Show movement paths (P)")
+            .accessibilityLabel(showTrajectoryPaths ? "Hide movement paths" : "Show movement paths")
+
             // TEXT: "current / total" time readout, e.g. "0:42 / 1:00"
             Text(timeString(positionSeconds) + " / " + timeString(totalDuration))
                 .font(.callout.monospacedDigit())
@@ -125,7 +136,8 @@ extension SyncedMultiCamPlayerView {
     // MARK: - Keyboard shortcuts
 
     /// Invisible buttons that wire keyboard shortcuts to playback actions.
-    /// J/K/L mirror video-editor conventions; ←/→ scrub by 5 s.
+    /// J/K/L mirror video-editor conventions; ←/→ scrub by 5 s; P toggles
+    /// movement paths.
     var keyboardShortcutLayer: some View {
         ZStack {
             Button("") { seekRelative(-5) }.keyboardShortcut(.leftArrow, modifiers: [])
@@ -133,6 +145,7 @@ extension SyncedMultiCamPlayerView {
             Button("") { seekRelative(-10) }.keyboardShortcut("j", modifiers: [])
             Button("") { togglePlay() }.keyboardShortcut("k", modifiers: [])
             Button("") { seekRelative(10) }.keyboardShortcut("l", modifiers: [])
+            Button("") { showTrajectoryPaths.toggle() }.keyboardShortcut("p", modifiers: [])
         }
         .frame(width: 0, height: 0)
         .opacity(0)

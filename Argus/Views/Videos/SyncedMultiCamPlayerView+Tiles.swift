@@ -51,6 +51,17 @@ extension SyncedMultiCamPlayerView {
             if let player = players[camID] {
                 PlayerLayerView(player: player)
                     .aspectRatio(ratio, contentMode: .fit)
+                    .overlay {
+                        // UI: detected-person movement paths. Overlaid on the
+                        // aspect-fit player so its frame IS the video rect.
+                        if showTrajectoryPaths,
+                           let tracks = trajectoryTracksByCamera[camID], !tracks.isEmpty {
+                            TrajectoryOverlayView(
+                                tracks: tracks,
+                                nowMs: Int((positionSeconds - (offsets[camID] ?? 0)) * 1000)
+                            )
+                        }
+                    }
                     .allowsHitTesting(false)
             } else {
                 Color.black

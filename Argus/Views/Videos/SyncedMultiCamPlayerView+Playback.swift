@@ -207,8 +207,11 @@ extension SyncedMultiCamPlayerView {
                     cursor = cursor + range.duration
                     lastInserted = (asset, sourceEnd)
                     let shiftMs = Int(offset * 1000)
+                    // Shift onto the stitched timeline, keeping the tier 2
+                    // position fields — the trajectory overlay draws from them.
                     merged.append(contentsOf: video.markers.map {
-                        DetectionMarker(kind: $0.kind, timestampMs: $0.timestampMs + shiftMs)
+                        DetectionMarker(kind: $0.kind, timestampMs: $0.timestampMs + shiftMs,
+                                        x: $0.x, y: $0.y, h: $0.h, d: $0.d)
                     })
                 }
                 item = AVPlayerItem(asset: composition)
@@ -274,6 +277,7 @@ extension SyncedMultiCamPlayerView {
         offsets = newOffsets
         durations = newDurations
         markersByCamera = newMarkers
+        trajectoryTracksByCamera = newMarkers.mapValues { TrajectoryPath.tracks(from: $0) }
         totalDuration = maxEnd
         positionSeconds = 0
 
@@ -457,6 +461,7 @@ extension SyncedMultiCamPlayerView {
         durations.removeAll()
         aspectRatios.removeAll()
         markersByCamera.removeAll()
+        trajectoryTracksByCamera.removeAll()
         isPlaying = false
     }
 

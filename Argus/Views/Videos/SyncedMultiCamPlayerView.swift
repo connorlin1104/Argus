@@ -77,6 +77,12 @@ struct SyncedMultiCamPlayerView: View {
     /// per camera, and drawing all of them overlaid two clips' worth of ticks
     /// on one timeline.
     @State var markersByCamera: [String: [DetectionMarker]] = [:]
+    /// Person movement tracks per camera, linked once from markersByCamera
+    /// in setupPlayers so the overlay only filters by time each frame.
+    @State var trajectoryTracksByCamera: [String: [TrajectoryPath.Track]] = [:]
+    /// UI: whether detected-person paths draw over the tiles. Persisted so
+    /// the choice sticks across events and launches.
+    @AppStorage("showTrajectoryPaths") var showTrajectoryPaths: Bool = true
     /// Notification tokens for per-item error observers — console-only
     /// diagnostics that attribute decode failures to a camera and file.
     /// Removed in tearDown.
