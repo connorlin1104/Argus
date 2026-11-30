@@ -196,6 +196,12 @@ class VideoAnalyzer {
         currentTaskLabel = label
     }
 
+    /// Counts clips that were queued but won't be scanned, so the progress
+    /// chip still reaches 100%.
+    func skipTicks(_ count: Int, label: String) {
+        for _ in 0..<max(0, count) { tickBatch(label: label) }
+    }
+
     func endBatch() {
         // Only worth a ping if the user walked away mid-batch — they can
         // already see the progress chip when Argus is frontmost.

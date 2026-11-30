@@ -35,6 +35,15 @@ final class ImportFollowUpScheduler {
     private var pendingEvents: [Event] = []
     private var pendingVideos: [VideoRecording] = []
     private var drainTask: Task<Void, Never>? = nil
+    /// True while a drain is running its chunks. Only one drain runs at a
+    /// time: two interleaved drains raced each other into the single-flight
+    /// analyzer, and the loser's events were revealed without ever being
+    /// scanned. Batches queued meanwhile run when the current drain ends.
+    private var isDraining = false
+
+    /// UserDefaults key: event keys already retried by the launch rescue, so
+    /// an event whose analysis crashes the app is retried once, not forever.
+    static let rescuedEventKeysKey = "strandedRescueRetriedEventKeys"
 
     /// Call when an import begins. Pauses any scheduled (not yet started)
     /// drain so the follow-up work never overlaps a running import.
@@ -54,7 +63,7 @@ final class ImportFollowUpScheduler {
     }
 
     private func scheduleDrain(modelContext: ModelContext) {
-        guard activeImports == 0 else { return }
+        guard activeImports == 0, !isDraining else { return }
         guard !pendingEvents.isEmpty || !pendingVideos.isEmpty else { return }
         drainTask?.cancel()
         drainTask = Task { [weak self] in
@@ -67,26 +76,33 @@ final class ImportFollowUpScheduler {
     private func drain(modelContext: ModelContext) async {
         // Another import may have started during the quiet period; it will
         // reschedule us when it finishes.
-        guard activeImports == 0 else { return }
-        let events = pendingEvents
-        let videos = pendingVideos
-        pendingEvents = []
-        pendingVideos = []
+        guard activeImports == 0, !isDraining else { return }
         drainTask = nil
 
         // Wait out any manually started scan/summary run instead of dropping
-        // the batch (both runners are single-flight).
+        // the batch (both runners are single-flight). The batch stays in the
+        // pending queues while we wait, so an import that starts meanwhile
+        // simply merges into it and its own finish reschedules the drain.
         while VideoAnalyzer.shared.isAnalyzing || EventsImportRunner.autoSummaryRunner.isRunning {
             try? await Task.sleep(for: .seconds(1))
-            if Task.isCancelled {
-                // A new import cancelled us — put the batch back so its drain
-                // picks these up. Dropping them here would leave the events
-                // stuck in isPendingAnalysis (hidden) until the next launch.
-                pendingEvents.append(contentsOf: events)
-                pendingVideos.append(contentsOf: videos)
-                return
-            }
+            if activeImports > 0 { return }
         }
+        guard activeImports == 0, !isDraining else { return }
+
+        isDraining = true
+        defer {
+            isDraining = false
+            // Batches that arrived mid-drain (imports or Settings re-runs)
+            // were held back by isDraining; start them now.
+            scheduleDrain(modelContext: modelContext)
+        }
+        // Skip anything the user deleted while it sat in the queue — touching
+        // a deleted model's properties traps.
+        let events = pendingEvents.filter { !$0.isDeleted && $0.modelContext != nil }
+        let videos = pendingVideos.filter { !$0.isDeleted && $0.modelContext != nil }
+        pendingEvents = []
+        pendingVideos = []
+        guard !events.isEmpty || !videos.isEmpty else { return }
 
         // Event-by-event: scan one event's clips, summarize that event, then
         // move to the next. Scanning the entire import before writing any
@@ -116,7 +132,16 @@ final class ImportFollowUpScheduler {
         let matchedCount = chunks.reduce(0) { $0 + $1.videos.count }
         let watchlistEntries = (try? modelContext.fetch(FetchDescriptor<Watchlist>())) ?? []
         VideoAnalyzer.shared.beginBatch(total: matchedCount)
+        var alertSnapshots: [ImportAlerts.Snapshot] = []
         for chunk in chunks {
+            // The user can delete an event (or its clips) while earlier
+            // chunks scan; skip it instead of trapping on a dead model.
+            if chunk.event.isDeleted || chunk.event.modelContext == nil {
+                VideoAnalyzer.shared.skipTicks(chunk.videos.count, label: "Skipped (event deleted)")
+                continue
+            }
+            let liveVideos = chunk.videos.filter { !$0.isDeleted && $0.modelContext != nil }
+            let chunk = (event: chunk.event, videos: liveVideos)
             if !chunk.videos.isEmpty {
                 await VideoAnalysisRunner.runAnalysis(
                     videos: chunk.videos,
@@ -157,6 +182,23 @@ final class ImportFollowUpScheduler {
             do { try modelContext.save() } catch {
                 print("modelContext.save failed: \(error)")
             }
+            let plates = watchlistEntries.isEmpty ? [] :
+                WatchlistMatcher.matches(event: chunk.event, in: watchlistEntries)
+                    .map { $0.entry.plateText.uppercased() }
+            alertSnapshots.append(ImportAlerts.Snapshot(
+                key: EventsImportRunner.eventKey(chunk.event),
+                name: chunk.event.displayName,
+                timestamp: chunk.event.timestamp,
+                score: chunk.event.interestingnessScore,
+                watchlistPlates: plates))
+        }
+        // Heads-up banners (watchlist match, high activity): at most one per
+        // kind for the whole pass. Posted even while Argus is frontmost —
+        // the user may be on another tab, and these are the events they'd
+        // want to jump to.
+        for alert in ImportAlerts.alerts(for: alertSnapshots) {
+            ArgusNotifier.shared.post(alert.kind, title: alert.title,
+                                      body: alert.body, eventKey: alert.eventKey)
         }
         // Clips no event's timestamp falls inside (the other minutes of a
         // Sentry save) are NOT scanned automatically — sweeping the whole
@@ -176,6 +218,8 @@ final class ImportFollowUpScheduler {
         )
         guard let stranded = try? modelContext.fetch(descriptor), !stranded.isEmpty else { return }
         let windows = IncompleteEventDetector.clipWindows(modelContext: modelContext)
+        var retried = UserDefaults.standard.stringArray(forKey: Self.rescuedEventKeysKey) ?? []
+        var retryEvents: [Event] = []
         for event in stranded {
             event.isPendingAnalysis = false
             // Flag rather than hide — these are exactly the half-imported
@@ -184,12 +228,62 @@ final class ImportFollowUpScheduler {
             // a stranded event whose clips all copied is merely missing its
             // summary, and an Incomplete chip on playable footage reads as
             // data loss (tester feedback 2026-09-20).
-            event.analysisIncomplete = !IncompleteEventDetector.hasAssociatedVideo(
+            let hasFootage = IncompleteEventDetector.hasAssociatedVideo(
                 timestamp: event.timestamp, windows: windows)
+            event.analysisIncomplete = !hasFootage
+            // Events with footage get their lost scan + summary re-queued,
+            // once. Revealed right away (not re-hidden): the drain fills in
+            // markers and the summary in place. The once-only guard stops a
+            // clip that crashes the app from crash-looping every launch.
+            // Skipped (and not counted as tried) while the footage is
+            // unreachable: summarizing an unscanned event would claim
+            // "no activity", so wait for a launch with the drive attached.
+            let key = EventsImportRunner.eventKey(event)
+            if hasFootage && !retried.contains(key),
+               clips(for: [event], modelContext: modelContext)
+                   .contains(where: { BookmarkResolver.resolveURL(for: $0) != nil }) {
+                retried.append(key)
+                retryEvents.append(event)
+            }
         }
         do { try modelContext.save() } catch {
             print("modelContext.save failed: \(error)")
         }
+        guard !retryEvents.isEmpty else { return }
+        // TUNING: cap the remembered keys (newest kept) so the defaults
+        // entry can't grow without bound on a long-lived library.
+        UserDefaults.standard.set(Array(retried.suffix(500)), forKey: Self.rescuedEventKeysKey)
+        enqueue(events: retryEvents,
+                videos: clips(for: retryEvents, modelContext: modelContext),
+                modelContext: modelContext)
+    }
+
+    /// Queue already-stored events for a follow-up pass outside an import
+    /// (Settings re-run, launch rescue, manual events). Same pipeline and
+    /// same serialization as an import's batch.
+    func enqueue(events: [Event], videos: [VideoRecording], modelContext: ModelContext) {
+        importWillStart()
+        importDidFinish(events: events, videos: videos, modelContext: modelContext)
+    }
+
+    /// Every stored clip covering any of the events, deduped.
+    func clips(for events: [Event], modelContext: ModelContext) -> [VideoRecording] {
+        var seen = Set<PersistentIdentifier>()
+        var out: [VideoRecording] = []
+        for event in events {
+            let t = event.timestamp
+            let cutoff = EventClipMatcher.earliestClipEnd(for: t)
+            let descriptor = FetchDescriptor<VideoRecording>(
+                predicate: #Predicate<VideoRecording> { v in
+                    v.startTime <= t && v.endTime >= cutoff
+                }
+            )
+            for video in (try? modelContext.fetch(descriptor)) ?? []
+            where seen.insert(video.persistentModelID).inserted {
+                out.append(video)
+            }
+        }
+        return out
     }
 
     /// Whether any already-imported clip's window covers the event — a

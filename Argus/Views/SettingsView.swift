@@ -398,30 +398,11 @@ struct SettingsView: View {
             showIncompleteNotice = true
             return
         }
-        // Each event's clips, deduped across events sharing a window.
-        var videos: [VideoRecording] = []
-        var seenIDs: Set<PersistentIdentifier> = []
-        for event in incomplete {
-            let t = event.timestamp
-            let cutoff = EventClipMatcher.earliestClipEnd(for: t)
-            let descriptor = FetchDescriptor<VideoRecording>(
-                predicate: #Predicate<VideoRecording> { v in
-                    v.startTime <= t && v.endTime >= cutoff
-                }
-            )
-            for video in (try? modelContext.fetch(descriptor)) ?? []
-            where seenIDs.insert(video.persistentModelID).inserted {
-                videos.append(video)
-            }
-        }
+        let videos = ImportFollowUpScheduler.shared.clips(for: incomplete, modelContext: modelContext)
         for event in incomplete { event.isPendingAnalysis = true }
         try? modelContext.save()
-        ImportFollowUpScheduler.shared.importWillStart()
-        ImportFollowUpScheduler.shared.importDidFinish(
-            events: incomplete,
-            videos: videos,
-            modelContext: modelContext
-        )
+        ImportFollowUpScheduler.shared.enqueue(events: incomplete, videos: videos,
+                                               modelContext: modelContext)
         incompleteNotice = "Re-analyzing \(incomplete.count) event\(incomplete.count == 1 ? "" : "s"). Each one reappears in the Events list as soon as it finishes."
         showIncompleteNotice = true
     }
