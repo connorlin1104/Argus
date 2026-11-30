@@ -296,6 +296,7 @@ struct EventDetailView: View {
                 // its own 1.1 aspect ratio sizes the height. Far easier to read
                 // than the fixed 220pt square the macOS layout uses.
                 EventMiniMapSection(event: event)
+                EventPlateSightingsSection(event: event)
                 EventNotesSection(event: event)
                     .frame(minHeight: 160)
             }
@@ -360,6 +361,7 @@ struct EventDetailView: View {
                     detailsHeight = newValue
                 }
             }
+            EventPlateSightingsSection(event: event)
             // LAYOUT: inside the ScrollView the column takes its natural
             // height, so Notes gets a floor instead of absorbing slack.
             EventNotesSection(event: event)
