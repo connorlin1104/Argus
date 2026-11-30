@@ -21,6 +21,9 @@ struct MainView: View {
     /// NAV: event a map pin asked to open — handed to the Events tab, which
     /// pushes it onto its own stack and clears this.
     @State private var mapOpenedEvent: Event?
+    @Environment(\.scenePhase) private var scenePhase
+    private var notifier = ArgusNotifier.shared
+    private var videoAnalyzer = VideoAnalyzer.shared
 
     /// One-shot migration: libraries imported before reference-only import
     /// shipped have every clip copied — mark those events kept so the new
@@ -61,6 +64,27 @@ struct MainView: View {
                 }
                 .tag(MainTab.settings)
         }
+        // UI: weekly digest sheet — opened by tapping the digest
+        // notification or Settings → View This Week.
+        .sheet(isPresented: Binding(
+            get: { notifier.openDigestRequested },
+            set: { notifier.openDigestRequested = $0 })) {
+            WeeklyDigestView { event in
+                notifier.openDigestRequested = false
+                mapOpenedEvent = event
+                selectedTab = .events
+            }
+        }
+        // Keep the pending weekly digest's counts current: new events only
+        // arrive via in-app imports, so refreshing when the user leaves and
+        // when analysis finishes covers everything (see
+        // WeeklyDigestScheduler).
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { WeeklyDigestScheduler.reschedule(modelContext: modelContext) }
+        }
+        .onChange(of: videoAnalyzer.isAnalyzing) { _, analyzing in
+            if !analyzing { WeeklyDigestScheduler.reschedule(modelContext: modelContext) }
+        }
         // Events hidden behind isPendingAnalysis whose follow-up scan died
         // with a previous session would otherwise stay invisible forever.
         // Stored clip files nothing references (an import killed before its
@@ -71,6 +95,7 @@ struct MainView: View {
             healOversizedWindows()
             #endif
             ImportFollowUpScheduler.shared.releaseStrandedEvents(modelContext: modelContext)
+            WeeklyDigestScheduler.reschedule(modelContext: modelContext)
             if !didBackfillKeptOnDevice {
                 EventFootageKeeper.backfillKeptFlags(modelContext: modelContext)
                 didBackfillKeptOnDevice = true

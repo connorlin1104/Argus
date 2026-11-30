@@ -15,6 +15,12 @@ import UIKit
 
 struct SettingsNotificationsSection: View {
     @AppStorage(ArgusNotifier.enabledDefaultsKey) private var enabled = false
+    @AppStorage(WeeklyDigestScheduler.enabledKey) private var digestEnabled = false
+    @AppStorage(WeeklyDigestScheduler.weekdayKey)
+    private var digestWeekday = WeeklyDigestScheduler.defaultWeekday
+    @AppStorage(WeeklyDigestScheduler.minuteOfDayKey)
+    private var digestMinuteOfDay = WeeklyDigestScheduler.defaultMinuteOfDay
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     private var notifier = ArgusNotifier.shared
 
@@ -29,6 +35,7 @@ struct SettingsNotificationsSection: View {
                     // First enable shows the system prompt; if the user says
                     // no, flip the toggle back so it never lies.
                     if !(await notifier.requestPermission()) { enabled = false }
+                    reschedule()
                 }
             }
 
@@ -46,6 +53,24 @@ struct SettingsNotificationsSection: View {
             }
 
             if enabled && notifier.canPost {
+                // UI: weekly digest — one notification a week rolling up
+                // the last 7 days, delivered at the chosen day + time.
+                Toggle(isOn: $digestEnabled) {
+                    Label("Weekly Digest", systemImage: "calendar.badge.clock")
+                }
+                if digestEnabled {
+                    Picker("Day", selection: $digestWeekday) {
+                        ForEach(1...7, id: \.self) { day in
+                            Text(Calendar.current.weekdaySymbols[day - 1]).tag(day)
+                        }
+                    }
+                    DatePicker("Time", selection: digestTime, displayedComponents: .hourAndMinute)
+                }
+                Button {
+                    notifier.openDigestRequested = true
+                } label: {
+                    Label("View This Week", systemImage: "list.bullet.rectangle")
+                }
                 Button {
                     notifier.post(.test, title: "Argus",
                                   body: "Notifications are working.")
@@ -56,9 +81,15 @@ struct SettingsNotificationsSection: View {
         } header: {
             Text("Notifications")
         } footer: {
-            Text("Argus tells you when long work, like analyzing footage, finishes while you're in another app.")
+            Text("Argus tells you when long work, like analyzing footage, finishes while you're in another app. The weekly digest rolls up the last 7 days of events.")
         }
         .task { await notifier.refreshAuthorization() }
+        // Any change to the digest settings (or notifications themselves)
+        // replaces the pending digest so it fires at the new time.
+        .onChange(of: digestEnabled) { reschedule() }
+        .onChange(of: digestWeekday) { reschedule() }
+        .onChange(of: digestMinuteOfDay) { reschedule() }
+        .onChange(of: enabled) { reschedule() }
         // Permission can change in system Settings while Argus is in the
         // background; re-read it when the user comes back.
         .onChange(of: scenePhase) { _, phase in
@@ -66,8 +97,25 @@ struct SettingsNotificationsSection: View {
                 Task {
                     await notifier.refreshAuthorization()
                     if notifier.authorization == .denied { enabled = false }
+                    reschedule()
                 }
             }
         }
+    }
+
+    /// Bridges the stored minutes-after-midnight to a DatePicker Date.
+    private var digestTime: Binding<Date> {
+        Binding {
+            Calendar.current.date(bySettingHour: digestMinuteOfDay / 60,
+                                  minute: digestMinuteOfDay % 60,
+                                  second: 0, of: Date()) ?? Date()
+        } set: { date in
+            let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+            digestMinuteOfDay = (parts.hour ?? 18) * 60 + (parts.minute ?? 0)
+        }
+    }
+
+    private func reschedule() {
+        WeeklyDigestScheduler.reschedule(modelContext: modelContext)
     }
 }

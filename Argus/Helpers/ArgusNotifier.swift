@@ -35,8 +35,13 @@ final class ArgusNotifier: NSObject {
     /// groups notifications of one kind together.
     enum Kind: String {
         case analysisFinished
+        case weeklyDigest
         case test
     }
+
+    /// Set when the user taps a weekly digest notification; MainView shows
+    /// the digest sheet and clears it.
+    var openDigestRequested = false
 
     /// Last known system authorization; refreshed on demand.
     private(set) var authorization: UNAuthorizationStatus = .notDetermined
@@ -114,6 +119,26 @@ final class ArgusNotifier: NSObject {
             if let error { print("ArgusNotifier: post \(kind.rawValue) failed: \(error)") }
         }
     }
+
+    /// Schedules a notification for a specific moment, replacing any pending
+    /// one of the same kind. Used for content Argus can compute ahead of
+    /// time (the weekly digest), since the app won't be running to post it.
+    func schedule(_ kind: Kind, title: String, body: String, at date: Date) {
+        guard canPost else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        content.threadIdentifier = kind.rawValue
+        let parts = Calendar.current.dateComponents(
+            [.year, .month, .day, .hour, .minute, .second], from: date)
+        let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+        let request = UNNotificationRequest(identifier: kind.rawValue,
+                                            content: content, trigger: trigger)
+        center.add(request) { error in
+            if let error { print("ArgusNotifier: schedule \(kind.rawValue) failed: \(error)") }
+        }
+    }
 }
 
 extension ArgusNotifier: UNUserNotificationCenterDelegate {
@@ -122,5 +147,16 @@ extension ArgusNotifier: UNUserNotificationCenterDelegate {
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         [.banner, .list, .sound]
+    }
+
+    /// Tapping a notification: the digest opens its sheet; others just
+    /// bring Argus forward.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        let id = response.notification.request.identifier
+        guard id == Kind.weeklyDigest.rawValue else { return }
+        await MainActor.run { ArgusNotifier.shared.openDigestRequested = true }
     }
 }
