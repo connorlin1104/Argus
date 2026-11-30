@@ -149,6 +149,8 @@ struct EventsImportToolbar: ToolbarContent {
                 } label: {
                     Label("Select Files…", systemImage: "doc.on.doc")
                 }
+                Divider()
+                newEventButton
                 if let showHelp {
                     Divider()
                     Button {
@@ -161,15 +163,33 @@ struct EventsImportToolbar: ToolbarContent {
                 Label("Import", systemImage: "square.and.arrow.down")
             }
             #else
-            Button {
-                present(.folder)
+            // Click imports a folder (the common case); the arrow opens the
+            // menu with the manual-event option.
+            Menu {
+                Button {
+                    present(.folder)
+                } label: {
+                    Label("Import Folder…", systemImage: "folder")
+                }
+                newEventButton
             } label: {
                 // Title + icon — the bare glyph alone is ambiguous next to
                 // the selection-mode keep/export icons.
                 Label("Import", systemImage: "square.and.arrow.down")
                     .labelStyle(.titleAndIcon)
+            } primaryAction: {
+                present(.folder)
             }
             #endif
+        }
+    }
+
+    /// BUTTON: make an event from any clips (no event.json needed).
+    private var newEventButton: some View {
+        Button {
+            present(.manual)
+        } label: {
+            Label("New Event from Clips…", systemImage: "film.stack")
         }
     }
 }

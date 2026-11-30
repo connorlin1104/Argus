@@ -244,21 +244,16 @@ struct PlayerSheet: View {
         let safeElapsed = (elapsed.isFinite && elapsed >= 0) ? elapsed : 0
         let eventTime = video.startTime.addingTimeInterval(safeElapsed)
 
-        let neighbor = nearestEventWithGPS(to: eventTime)
-
         let event = Event(
             source: "Manual",
             camera: video.camera,
-            city: neighbor?.city ?? "",
-            estLatitude: neighbor?.estLatitude ?? "",
-            estLongitude: neighbor?.estLongitude ?? "",
+            city: "",
+            estLatitude: "",
+            estLongitude: "",
             reason: "manual_transfer",
             timestamp: eventTime
         )
-        // Address isn't an init parameter — copy it after construction.
-        if let addr = neighbor?.address, !addr.isEmpty {
-            event.address = addr
-        }
+        ManualEventBuilder.borrowLocation(for: event, modelContext: modelContext)
         modelContext.insert(event)
         do {
             try modelContext.save()
@@ -266,32 +261,18 @@ struct PlayerSheet: View {
         } catch {
             print("PlayerSheet: failed to save manual event — \(error)")
             transferState = .failed
+            return
         }
-    }
-
-    /// Find the closest already-imported event (by timestamp) that has a real
-    /// GPS fix. Returns nil if no neighbor exists within the time window.
-    /// TUNING: the 1-hour window keeps us on the same drive without pulling
-    /// location from an unrelated trip earlier in the day.
-    private func nearestEventWithGPS(
-        to date: Date,
-        within seconds: TimeInterval = 3600
-    ) -> Event? {
-        let descriptor = FetchDescriptor<Event>(
-            predicate: #Predicate<Event> { event in
-                event.estLatitude != "" &&
-                event.estLongitude != "" &&
-                event.estLatitude != "0" &&
-                event.estLongitude != "0"
-            }
-        )
-        guard let candidates = try? modelContext.fetch(descriptor) else { return nil }
-        return candidates
-            .filter { abs($0.timestamp.timeIntervalSince(date)) <= seconds }
-            .min {
-                abs($0.timestamp.timeIntervalSince(date)) <
-                abs($1.timestamp.timeIntervalSince(date))
-            }
+        // Give it the same zone, trip, scan and AI summary an imported
+        // event gets. It stays visible while that runs.
+        let fences = (try? modelContext.fetch(FetchDescriptor<Geofence>())) ?? []
+        SettingsBulkActions.recomputeZones(events: [event], fences: fences)
+        TripGrouper.regroup(events: (try? modelContext.fetch(FetchDescriptor<Event>())) ?? [])
+        try? modelContext.save()
+        let scheduler = ImportFollowUpScheduler.shared
+        scheduler.enqueue(events: [event],
+                          videos: scheduler.clips(for: [event], modelContext: modelContext),
+                          modelContext: modelContext)
     }
 
     // MARK: - Bookmark resolution

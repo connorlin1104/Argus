@@ -303,8 +303,14 @@ private struct EventsListRoot: View {
                 // folder picker when folder and files each had their own.
                 .fileImporter(
                     isPresented: $showImportPicker,
-                    allowedContentTypes: importPickerMode == .files ? [.movie, .json] : [.folder],
-                    allowsMultipleSelection: importPickerMode == .files
+                    allowedContentTypes: {
+                        switch importPickerMode {
+                        case .folder: [.folder]
+                        case .files: [.movie, .json]
+                        case .manual: [.movie]
+                        }
+                    }(),
+                    allowsMultipleSelection: importPickerMode != .folder
                 ) { result in
                     switch importPickerMode {
                     case .folder:
@@ -317,6 +323,8 @@ private struct EventsListRoot: View {
                         }
                     case .files:
                         EventsImportRunner.handleFiles(result: result, modelContext: modelContext)
+                    case .manual:
+                        EventsImportRunner.handleManual(result: result, modelContext: modelContext)
                     }
                 }
         }

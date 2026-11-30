@@ -25,6 +25,9 @@ enum ImportPickerMode {
     /// Multi-file fallback for iOS storage providers whose folder picker
     /// won't surface an "Open" affordance.
     case files
+    /// "New Event from Clips…": any videos, no event.json needed
+    /// (RecentClips, loose clips). See ManualEventBuilder.
+    case manual
 }
 
 /// Result of one import pass: counts shown in the import log.
@@ -69,14 +72,19 @@ final class ImportFeedback {
         totalEvents = total
     }
 
-    func finish(tally: ImportTally, cancelled: Bool = false, skippedByDateFilter: Int = 0) {
+    /// - Parameter emptyMessage: replaces the "no Tesla events found" text
+    ///   for import paths that don't need event.json.
+    func finish(tally: ImportTally, cancelled: Bool = false, skippedByDateFilter: Int = 0,
+                emptyMessage: String? = nil) {
         isImporting = false
         startedAt = nil
         if cancelled {
             // TEXT: cancelled-import banner — partials are kept by design.
             message = "Import stopped — kept \(count(tally.insertedEvents, "event")) imported so far. Import the folder again anytime to pick up the rest."
         } else if tally.insertedEvents == 0 && tally.skippedEvents == 0 {
-            if skippedByDateFilter > 0 {
+            if let emptyMessage {
+                message = emptyMessage
+            } else if skippedByDateFilter > 0 {
                 message = "No events matched your date range — \(count(skippedByDateFilter, "event")) in that folder \(skippedByDateFilter == 1 ? "is" : "are") outside it."
             } else {
                 message = "No Tesla events found in that folder. Pick a TeslaCam, SavedClips, or SentryClips folder — each event folder needs its event.json."
@@ -166,6 +174,30 @@ enum EventsImportRunner {
         case .failure:
             print("nothing was selected")
         }
+    }
+
+    /// Picked videos without event.json become manual events.
+    @MainActor
+    static func handleManual(result: Result<[URL], Error>, modelContext: ModelContext) {
+        guard case .success(let urls) = result, !urls.isEmpty else { return }
+        launch { await runManualImport(urls: urls, modelContext: modelContext) }
+    }
+
+    @MainActor
+    private static func runManualImport(urls: [URL], modelContext: ModelContext) async {
+        ImportFollowUpScheduler.shared.importWillStart()
+        ImportFeedback.shared.begin()
+        let accessed: [URL] = urls.filter { $0.startAccessingSecurityScopedResource() }
+        defer { accessed.forEach { $0.stopAccessingSecurityScopedResource() } }
+
+        let session = ImportSession(modelContext: modelContext)
+        for (event, videos) in await ManualEventBuilder.build(files: urls) {
+            ManualEventBuilder.borrowLocation(for: event, modelContext: modelContext)
+            session.persist(event: event, videos: videos)
+        }
+        // TEXT: shown when none of the picked files could be read as video.
+        session.finish(cancelled: Task.isCancelled, modelContext: modelContext,
+                       emptyMessage: "Couldn't make an event from those files. Pick one or more video clips (.mp4 or .mov).")
     }
 
     @MainActor
@@ -311,7 +343,8 @@ final class ImportSession {
 
     /// Once-per-import follow-ups over everything that landed — also runs on
     /// cancel, so partial imports still get zones, trips, and analysis.
-    func finish(cancelled: Bool, skippedByDateFilter: Int = 0, modelContext: ModelContext) {
+    func finish(cancelled: Bool, skippedByDateFilter: Int = 0, modelContext: ModelContext,
+                emptyMessage: String? = nil) {
         // Tag the new events with any geofence they fall inside, so zones
         // show up right after import instead of waiting for a manual recompute.
         if !freshEvents.isEmpty {
@@ -346,7 +379,8 @@ final class ImportSession {
         }
         print("Import: events +\(tally.insertedEvents)/-\(tally.skippedEvents), videos +\(tally.insertedVideos)/-\(tally.skippedVideos)\(cancelled ? " (cancelled)" : "")")
         ImportFeedback.shared.finish(tally: tally, cancelled: cancelled,
-                                     skippedByDateFilter: skippedByDateFilter)
+                                     skippedByDateFilter: skippedByDateFilter,
+                                     emptyMessage: emptyMessage)
 
         // Autonomous follow-ups (AI summaries + Vision clip scans) are queued
         // rather than started here: the scheduler waits until every in-flight

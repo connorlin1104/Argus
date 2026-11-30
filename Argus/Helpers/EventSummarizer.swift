@@ -460,6 +460,10 @@ enum EventSummarizer {
             return "Driver honked"
         case "user_interaction_drive":
             return "Driver was driving"
+        case ManualEventBuilder.reason:
+            return "Created from clips"
+        case "manual_transfer":
+            return "Saved from the Videos tab"
         default:
             // Otherwise turn snake_case into Title Case prose.
             if raw.contains("_") {
