@@ -2,7 +2,7 @@
 //  SyncedMultiCamPlayerView+Controls.swift
 //  Argus
 //
-//  Transport bar (play/pause/scrubber/time/export), wall-clock badge,
+//  Transport bar (play/pause/scrubber/time), wall-clock badge,
 //  invisible keyboard shortcut layer, and detection-marker rendering.
 //  Search keywords: UI:transport, UI:scrubber, UI:wall-clock, BUTTON:play
 //
@@ -41,7 +41,8 @@ extension SyncedMultiCamPlayerView {
 
     // MARK: - Transport bar
 
-    /// UI: bottom transport bar with play/pause, scrubber, time readout, and export.
+    /// UI: bottom transport bar with play/pause, scrubber, and time readout.
+    /// Sharing lives in the event page's Share menu (top right).
     /// LAYOUT: padding + glass card defined at the end of the body block here.
     @ViewBuilder
     var controlBar: some View {
@@ -114,29 +115,6 @@ extension SyncedMultiCamPlayerView {
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(.secondary)
 
-            // BUTTON: ±5s clip export. macOS shows the full label (the bare
-            // icon read as a generic import/export affordance); iPhone's bar
-            // is too narrow, so it's an icon that opens the share sheet.
-            Button {
-                Task { await exportCurrentClip() }
-            } label: {
-                #if os(macOS)
-                Label("Export Clip", systemImage: "square.and.arrow.down")
-                #else
-                if isExporting {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Label("Share Clip", systemImage: "square.and.arrow.up")
-                        .labelStyle(.iconOnly)
-                }
-                #endif
-            }
-            #if os(iOS)
-            .buttonStyle(.borderless)
-            #endif
-            .help("Save a 10-second clip of the \(TeslaCamera.displayName(for: primaryCamera)) camera around the current position")
-            .accessibilityLabel("Share a 10-second clip around the current position")
-            .disabled(isExporting)
         }
         // LAYOUT: transport bar inner padding. No outer horizontal padding —
         // the parent constrains width so this card matches the video feed above.

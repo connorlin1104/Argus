@@ -136,6 +136,12 @@ struct EventDetailView: View {
         Set(matchedVideos.map { TeslaCamera.canonical($0.camera) })
     }
 
+    /// Grid / camera buttons only mean something with 2+ cameras. A phone
+    /// video (one camera, no Tesla name) plays full-size without them.
+    private var showsCameraButtons: Bool {
+        presentCameras.count > 1
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -282,7 +288,7 @@ struct EventDetailView: View {
                     .frame(maxWidth: .infinity)
 
                 if hasHeader { headerChips }
-                cameraButtonsRows
+                if showsCameraButtons { cameraButtonsRows }
                 keepFootageRow
                 // No Apple Intelligence → no AI Summary card at all.
                 if EventSummarizer.isAvailable {
@@ -334,7 +340,7 @@ struct EventDetailView: View {
             if EventSummarizer.isAvailable {
                 EventSummarySection(event: event, isGenerating: $isGenerating)
             }
-            cameraButtonsRows
+            if showsCameraButtons { cameraButtonsRows }
             keepFootageRow
             // LAYOUT: Details + mini map share one row. Details flexes to
             // absorb whatever the column's width allows; the map column is a

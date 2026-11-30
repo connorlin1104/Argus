@@ -10,7 +10,6 @@
 //   - SyncedMultiCamPlayerView+Tiles.swift     — grid + tile + sidebar UI
 //   - SyncedMultiCamPlayerView+Controls.swift  — wall clock, scrubber, keyboard
 //   - SyncedMultiCamPlayerView+Playback.swift  — AVPlayer setup / teardown / seek
-//   - SyncedMultiCamPlayerView+Export.swift    — ±5s clip export (macOS)
 //
 //  Search keywords: UI:multi-cam, LAYOUT:multi-cam, TUNING:multi-cam
 //
@@ -41,15 +40,11 @@ struct SyncedMultiCamPlayerView: View {
     private var isLandscapeCompact: Bool { false }
     #endif
 
-    // === Playback state (shared with the +Playback / +Controls / +Export extensions) ===
+    // === Playback state (shared with the +Playback / +Controls extensions) ===
     // NOTE: these are intentionally `internal` (no `private`) so the sibling
     // extension files can read/write them. Don't make these `private`.
     @State var players: [String: AVPlayer] = [:]
     @State var resolvedURLs: [String: URL] = [:]
-    /// What each camera actually plays — a single clip's asset or a stitched
-    /// composition of several. Export reads from here so it can cut across
-    /// clip seams.
-    @State var assetsByCamera: [String: AVAsset] = [:]
     /// Every URL that granted security-scoped access in setup; released in
     /// tearDown. Stitching means a camera can hold access to several files.
     @State var accessedURLs: [URL] = []
@@ -62,7 +57,6 @@ struct SyncedMultiCamPlayerView: View {
     @State var timeObserverToken: Any?
     @State var primaryCamera: String = ""
     @State var isScrubbing: Bool = false
-    @State var isExporting: Bool = false
     /// True while setupPlayers decode-verifies and stitches clips. That takes
     /// a few seconds on iPhone, and the black tiles it shows in the meantime
     /// read as a hang without a spinner.
@@ -102,6 +96,13 @@ struct SyncedMultiCamPlayerView: View {
     let focusTileMaxWidth: CGFloat = 1602
 
     /// Cameras to render, in display order, deduped.
+    /// The camera shown full-size: the focused one, or the only one when
+    /// there's a single camera (a phone video). A grid of one tile is
+    /// pointless, so that case skips the grid entirely.
+    var shownCamera: String? {
+        focusedCamera ?? (orderedCameras.count == 1 ? orderedCameras.first : nil)
+    }
+
     var orderedCameras: [String] {
         let present = Array(Set(videos.map { TeslaCamera.canonical($0.camera) }))
         var ordered = preferredCameraOrder.filter { present.contains($0) }
@@ -131,7 +132,7 @@ struct SyncedMultiCamPlayerView: View {
     /// Width the video + timeline should occupy. Focus mode uses the slightly
     /// wider focusTileMaxWidth; grid mode uses playerMaxWidth.
     var currentPlayerWidth: CGFloat {
-        focusedCamera != nil ? focusTileMaxWidth : playerMaxWidth
+        shownCamera != nil ? focusTileMaxWidth : playerMaxWidth
     }
 
     var body: some View {
@@ -184,7 +185,7 @@ struct SyncedMultiCamPlayerView: View {
             // Camera-select buttons now live OUTSIDE this view (see EventDetailView),
             // so the tile/grid can hug the right edge cleanly.
             Group {
-                if let focused = focusedCamera {
+                if let focused = shownCamera {
                     tile(camID: focused, showsExitButton: false)
                         .frame(maxWidth: focusTileMaxWidth)
                 } else {
@@ -198,7 +199,7 @@ struct SyncedMultiCamPlayerView: View {
 
             keyboardShortcutLayer
 
-            // UI: transport bar (play/pause + scrubber + time + export).
+            // UI: transport bar (play/pause + scrubber + time).
             // Width-matched to the video above so the timeline lines up.
             controlBar
                 .frame(maxWidth: currentPlayerWidth)
@@ -232,7 +233,7 @@ struct SyncedMultiCamPlayerView: View {
 
             VStack(spacing: 8) {
                 Group {
-                    if let focused = focusedCamera {
+                    if let focused = shownCamera {
                         tile(camID: focused, showsExitButton: false)
                             .frame(maxWidth: focusTileMaxWidth, maxHeight: videoBudget)
                     } else {

@@ -107,7 +107,6 @@ extension SyncedMultiCamPlayerView {
         var newPlayers: [String: AVPlayer] = [:]
         var newErrorObservers: [NSObjectProtocol] = []
         var newURLs: [String: URL] = [:]
-        var newAssets: [String: AVAsset] = [:]
         var newAccessed: [URL] = []
         var newOffsets: [String: Double] = [:]
         var newDurations: [String: Double] = [:]
@@ -133,7 +132,6 @@ extension SyncedMultiCamPlayerView {
                 let playable = verifiedDurations[clips[0].url]?.seconds ?? 0
                 duration = playable > 0.5 ? playable : metaDuration
                 print("MultiCam[\(camKey)]: single clip \(clips[0].url.lastPathComponent) claimed \(metaDuration)s verified \(playable)s")
-                newAssets[camKey] = asset
                 newMarkers[camKey] = clips[0].video.markers
             } else {
                 // Stitch this camera's clips end-to-end at their real offsets,
@@ -222,22 +220,17 @@ extension SyncedMultiCamPlayerView {
                 // it's an OS playback regression, not Tesla corruption — a
                 // video composition routes rendering through the compositor,
                 // which handles cross-file segments correctly.
-                do {
-                    item.videoComposition = try await AVMutableVideoComposition
-                        .videoComposition(withPropertiesOf: composition)
-                } catch {
-                    // Without a video composition the -12860 freeze is back
-                    // for every cross-file segment — make this failure loud
-                    // so a console-attached repro of the frozen-past-1:00
-                    // bug can confirm or rule it out.
-                    print("MultiCam[\(camKey)]: videoComposition FAILED, cross-file segments will freeze: \(error)")
-                }
-                if item.videoComposition == nil {
-                    print("MultiCam[\(camKey)]: videoComposition is nil after stitch")
+                // Validated first: an invalid composition throws an
+                // uncatchable exception and aborted the app (see
+                // SafeVideoComposition). Without one the -12860 freeze is
+                // back for cross-file segments, so say so loudly.
+                if let videoComposition = await SafeVideoComposition.make(for: composition) {
+                    item.videoComposition = videoComposition
+                } else {
+                    print("MultiCam[\(camKey)]: no valid videoComposition, cross-file segments may freeze")
                 }
                 duration = cursor.seconds
                 print("MultiCam[\(camKey)]: stitched \(clips.count) clips, final duration \(duration)s (cap \(capTime.seconds)s)")
-                newAssets[camKey] = composition
                 newMarkers[camKey] = merged
             }
 
@@ -272,7 +265,6 @@ extension SyncedMultiCamPlayerView {
         players = newPlayers
         playbackErrorObservers = newErrorObservers
         resolvedURLs = newURLs
-        assetsByCamera = newAssets
         accessedURLs = newAccessed
         offsets = newOffsets
         durations = newDurations
@@ -455,7 +447,6 @@ extension SyncedMultiCamPlayerView {
         for url in accessedURLs { url.stopAccessingSecurityScopedResource() }
         players.removeAll()
         resolvedURLs.removeAll()
-        assetsByCamera.removeAll()
         accessedURLs.removeAll()
         offsets.removeAll()
         durations.removeAll()
