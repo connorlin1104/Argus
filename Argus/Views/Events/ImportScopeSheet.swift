@@ -3,10 +3,13 @@
 //  Argus
 //
 //  Asked right after the user picks a folder, before the import starts:
-//  import everything, or only a date range? A months-deep SSD holds tens of
-//  gigabytes of events — clips outside the chosen range are never probed or
-//  copied, which is what makes a scoped import fast. Every option proceeds
-//  (2.1a); Cancel just dismisses without importing.
+//  how far back to import. Clips outside the chosen range are never probed,
+//  which is what makes a scoped import of a months-deep SSD fast.
+//
+//  Layout: a short looping guide video on top, four big choice tiles
+//  (Everything / Last week / Last month / Pick dates), and one Import button
+//  pinned at the bottom. Choose first, then confirm, so a stray tap never
+//  starts an import. Cancel just dismisses without importing.
 //  Search keywords: UI:import-scope, TEXT:import-scope
 //
 
@@ -24,7 +27,37 @@ struct ImportScopeSheet: View {
     /// onDismiss so the sheet and the banner never race.
     let onChoose: (ImportScope) -> Void
 
-    /// Custom-range defaults: the last week, ending today.
+    // VIDEO: bundle name of the guide clip shown at the top. Drop
+    // `import-scope.mp4` into the Argus/ folder and it plays automatically.
+    static let guideVideo = "import-scope"
+
+    /// The four tiles. Order here is the order on screen.
+    private enum Choice: CaseIterable, Identifiable {
+        case lastWeek, lastMonth, everything, custom
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .lastWeek: "Last week"
+            case .lastMonth: "Last month"
+            case .everything: "Everything"
+            case .custom: "Pick dates"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .lastWeek: "calendar.badge.clock"
+            case .lastMonth: "calendar"
+            case .everything: "tray.full"
+            case .custom: "calendar.badge.plus"
+            }
+        }
+    }
+
+    // TUNING: the tile selected when the sheet opens.
+    @State private var choice: Choice = .lastWeek
+    /// Pick-dates defaults: the last week, ending today.
     @State private var customStart = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
     @State private var customEnd = Date()
 
@@ -34,53 +67,35 @@ struct ImportScopeSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    // BUTTON: scope presets
-                    option("Import everything", symbol: "tray.full",
-                           detail: "Every event in “\(folderName)”.",
-                           size: sizeLabel(for: .everything)) {
-                        choose(.everything)
-                    }
-                    option("Last 7 days", symbol: "calendar.badge.clock",
-                           detail: "Only events from the past week.",
-                           size: sizeLabel(for: .lastDays(7))) {
-                        choose(.lastDays(7))
-                    }
-                    option("Last 30 days", symbol: "calendar",
-                           detail: "Only events from the past month.",
-                           size: sizeLabel(for: .lastDays(30))) {
-                        choose(.lastDays(30))
-                    }
-                } footer: {
-                    // TEXT: scope explainer
-                    Text("Sizes show how much footage each range holds on the drive. Importing only records where the clips live — nothing is copied, so even a full drive imports in moments and takes almost no space. The car reuses the drive and can overwrite old footage, so use Keep on Device to save the events that matter. You can always import the folder again with a wider range.")
-                }
+            ScrollView {
+                VStack(spacing: 20) {
+                    GuideVideoView(resource: Self.guideVideo)
 
-                Section {
-                    DatePicker("From", selection: $customStart, displayedComponents: .date)
-                    DatePicker("To", selection: $customEnd, displayedComponents: .date)
-                    // BUTTON: custom-range go
-                    Button {
-                        choose(.custom(start: customStart, end: customEnd))
-                    } label: {
-                        Label("Import this range", systemImage: "square.and.arrow.down")
-                            .font(.headline)
+                    // TEXT: folder being imported
+                    Label(folderName, systemImage: "folder.fill")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    tiles
+
+                    if choice == .custom {
+                        datePickers
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                     }
-                } header: {
-                    Text("Custom range")
-                } footer: {
-                    // TEXT: live estimate for the picked custom window.
-                    if let size = sizeLabel(for: .custom(start: customStart, end: customEnd)) {
-                        Text("This range holds about \(size) of footage on the drive.")
-                    }
+
+                    // TEXT: the one line of reassurance (was a paragraph).
+                    Text("Nothing is copied, so importing is quick. You can always import again with a wider range.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
                 }
+                .padding()
+                .animation(.snappy, value: choice)
             }
-            // macOS renders a plain Form with no section insets or card
-            // grouping — rows, footer, and pickers all collapse into one
-            // ragged column. Grouped style restores the inset cards on the
-            // Mac and matches the iOS default.
-            .formStyle(.grouped)
+            .safeAreaInset(edge: .bottom) { importButton }
             .navigationTitle("What to import?")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -93,13 +108,114 @@ struct ImportScopeSheet: View {
             .task { await scanFolderSizes() }
         }
         #if os(macOS)
-        .frame(minWidth: 480, minHeight: 560)
+        .frame(minWidth: 480, minHeight: 600)
         #endif
     }
 
-    private func choose(_ scope: ImportScope) {
-        onChoose(scope)
-        dismiss()
+    // MARK: Pieces
+
+    private var tiles: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
+                            GridItem(.flexible(), spacing: 12)],
+                  spacing: 12) {
+            ForEach(Choice.allCases) { item in
+                tile(item)
+            }
+        }
+    }
+
+    // BUTTON: scope tile — selects, doesn't import.
+    private func tile(_ item: Choice) -> some View {
+        let selected = choice == item
+        return Button {
+            choice = item
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: item.symbol)
+                    .font(.title2)
+                    .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                Spacer(minLength: 0)
+                Text(item.title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                // TEXT: per-tile disk size (blank for Pick dates; the
+                // Import button shows the live size for the picked range).
+                Text(item == .custom ? " " : (sizeLabel(for: scope(for: item)) ?? " "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            .frame(maxWidth: .infinity, minHeight: 104, alignment: .leading)
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(selected ? AnyShapeStyle(.tint.opacity(0.15))
+                                   : AnyShapeStyle(.fill.tertiary))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear),
+                                  lineWidth: 2)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var datePickers: some View {
+        VStack(spacing: 10) {
+            DatePicker("From", selection: $customStart,
+                       in: ...customEnd, displayedComponents: .date)
+            Divider()
+            DatePicker("To", selection: $customEnd,
+                       in: customStart...Date.distantFuture, displayedComponents: .date)
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(.fill.tertiary)
+        )
+    }
+
+    // BUTTON: the only thing that starts an import.
+    private var importButton: some View {
+        Button {
+            onChoose(currentScope)
+            dismiss()
+        } label: {
+            VStack(spacing: 2) {
+                Text("Import").font(.headline)
+                if let size = sizeLabel(for: currentScope) {
+                    // TEXT: footage size for the current choice
+                    Text("\(size) of footage")
+                        .font(.caption)
+                        .opacity(0.85)
+                        .monospacedDigit()
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .keyboardShortcut(.defaultAction)
+        .padding(.horizontal)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    // MARK: Logic
+
+    private var currentScope: ImportScope { scope(for: choice) }
+
+    private func scope(for item: Choice) -> ImportScope {
+        switch item {
+        case .lastWeek: .lastDays(7)
+        case .lastMonth: .lastDays(30)
+        case .everything: .everything
+        case .custom: .custom(start: customStart, end: customEnd)
+        }
     }
 
     /// Sum the folder's clip sizes off the main actor. Metadata-only, but a
@@ -118,38 +234,6 @@ struct ImportScopeSheet: View {
         guard let directorySizes else { return nil }
         let bytes = ImportSizeEstimator.bytes(for: scope, sizes: directorySizes)
         return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
-
-    private func option(_ title: String, symbol: String, detail: String,
-                        size: String? = nil,
-                        action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: symbol)
-                    .font(.title3)
-                    .foregroundStyle(.tint)
-                    .frame(width: 32)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if let size {
-                    // TEXT: per-option disk cost
-                    Text(size)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 
