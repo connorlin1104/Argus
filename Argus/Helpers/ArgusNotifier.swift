@@ -36,12 +36,37 @@ final class ArgusNotifier: NSObject {
     enum Kind: String {
         case analysisFinished
         case weeklyDigest
+        case watchlistMatch
+        case highActivity
         case test
     }
+
+    /// Per-kind opt-outs under the master toggle (both default on).
+    static let watchlistAlertsKey = "notifyWatchlistMatches"
+    static let highActivityAlertsKey = "notifyHighActivity"
+
+    /// userInfo key carrying `EventsImportRunner.eventKey` so a tap can open
+    /// the event the notification is about.
+    static let eventKeyUserInfo = "eventKey"
 
     /// Set when the user taps a weekly digest notification; MainView shows
     /// the digest sheet and clears it.
     var openDigestRequested = false
+
+    /// Set when the user taps a notification about one event (watchlist hit,
+    /// high activity); MainView opens that event and clears it.
+    var openEventKeyRequested: String?
+
+    /// Whether a per-kind preference allows posting. Unset reads as on.
+    func allows(_ kind: Kind) -> Bool {
+        let key: String
+        switch kind {
+        case .watchlistMatch: key = Self.watchlistAlertsKey
+        case .highActivity: key = Self.highActivityAlertsKey
+        default: return true
+        }
+        return UserDefaults.standard.object(forKey: key) as? Bool ?? true
+    }
 
     /// Last known system authorization; refreshed on demand.
     private(set) var authorization: UNAuthorizationStatus = .notDetermined
@@ -103,15 +128,17 @@ final class ArgusNotifier: NSObject {
 
     /// Posts a local notification immediately.
     /// - Parameter onlyWhenInactive: skip it when Argus is frontmost.
+    /// - Parameter eventKey: event to open when the notification is tapped.
     func post(_ kind: Kind, title: String, body: String,
-              onlyWhenInactive: Bool = false) {
-        guard canPost else { return }
+              onlyWhenInactive: Bool = false, eventKey: String? = nil) {
+        guard canPost, allows(kind) else { return }
         if onlyWhenInactive && isAppActive { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         content.threadIdentifier = kind.rawValue
+        if let eventKey { content.userInfo = [Self.eventKeyUserInfo: eventKey] }
         // Same kind replaces the previous one instead of stacking.
         let request = UNNotificationRequest(identifier: kind.rawValue,
                                             content: content, trigger: nil)
@@ -149,14 +176,21 @@ extension ArgusNotifier: UNUserNotificationCenterDelegate {
         [.banner, .list, .sound]
     }
 
-    /// Tapping a notification: the digest opens its sheet; others just
-    /// bring Argus forward.
+    /// Tapping a notification: the digest opens its sheet, an event alert
+    /// opens its event, others just bring Argus forward.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let id = response.notification.request.identifier
-        guard id == Kind.weeklyDigest.rawValue else { return }
-        await MainActor.run { ArgusNotifier.shared.openDigestRequested = true }
+        let request = response.notification.request
+        let eventKey = request.content.userInfo[Self.eventKeyUserInfo] as? String
+        let isDigest = request.identifier == Kind.weeklyDigest.rawValue
+        await MainActor.run {
+            if isDigest {
+                ArgusNotifier.shared.openDigestRequested = true
+            } else if let eventKey {
+                ArgusNotifier.shared.openEventKeyRequested = eventKey
+            }
+        }
     }
 }

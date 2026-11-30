@@ -20,6 +20,8 @@ struct SettingsNotificationsSection: View {
     private var digestWeekday = WeeklyDigestScheduler.defaultWeekday
     @AppStorage(WeeklyDigestScheduler.minuteOfDayKey)
     private var digestMinuteOfDay = WeeklyDigestScheduler.defaultMinuteOfDay
+    @AppStorage(ArgusNotifier.watchlistAlertsKey) private var watchlistAlerts = true
+    @AppStorage(ArgusNotifier.highActivityAlertsKey) private var highActivityAlerts = true
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     private var notifier = ArgusNotifier.shared
@@ -53,6 +55,14 @@ struct SettingsNotificationsSection: View {
             }
 
             if enabled && notifier.canPost {
+                // UI: per-kind alerts posted when an import's analysis
+                // finds something (one banner per kind per import).
+                Toggle(isOn: $watchlistAlerts) {
+                    Label("Watchlist Matches", systemImage: "eye")
+                }
+                Toggle(isOn: $highActivityAlerts) {
+                    Label("High Activity", systemImage: "flame")
+                }
                 // UI: weekly digest — one notification a week rolling up
                 // the last 7 days, delivered at the chosen day + time.
                 Toggle(isOn: $digestEnabled) {
@@ -81,7 +91,7 @@ struct SettingsNotificationsSection: View {
         } header: {
             Text("Notifications")
         } footer: {
-            Text("Argus tells you when long work, like analyzing footage, finishes while you're in another app. The weekly digest rolls up the last 7 days of events.")
+            Text("Argus tells you when analysis finishes while you're in another app, and when newly imported footage shows a watched plate or a lot of activity. The weekly digest rolls up the last 7 days.")
         }
         .task { await notifier.refreshAuthorization() }
         // Any change to the digest settings (or notifications themselves)

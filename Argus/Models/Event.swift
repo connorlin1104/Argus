@@ -98,4 +98,10 @@ extension Event {
     var behaviorList: [String] {
         behaviors.split(separator: " ").map(String.init)
     }
+
+    /// What the list shows: the user's name for the event, else the
+    /// humanized trigger reason.
+    var displayName: String {
+        customName.isEmpty ? EventSummarizer.humanizeReason(reason) : customName
+    }
 }

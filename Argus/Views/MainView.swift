@@ -75,6 +75,16 @@ struct MainView: View {
                 selectedTab = .events
             }
         }
+        // NAV: tapping a watchlist / high-activity banner opens its event.
+        .onChange(of: notifier.openEventKeyRequested) { _, key in
+            guard let key else { return }
+            notifier.openEventKeyRequested = nil
+            notifier.openDigestRequested = false
+            if let event = event(forKey: key) {
+                mapOpenedEvent = event
+                selectedTab = .events
+            }
+        }
         // Keep the pending weekly digest's counts current: new events only
         // arrive via in-app imports, so refreshing when the user leaves and
         // when analysis finishes covers everything (see
@@ -117,6 +127,18 @@ struct MainView: View {
                 .filter { !$0.isEmpty })
             ClipStore.removeOrphans(keeping: referenced)
         }
+    }
+
+    /// Looks an event up by `EventsImportRunner.eventKey` (source|camera|
+    /// whole-second timestamp), the identity notifications carry.
+    private func event(forKey key: String) -> Event? {
+        guard let seconds = key.split(separator: "|").last.flatMap({ Double($0) }) else { return nil }
+        let start = Date(timeIntervalSince1970: seconds)
+        let end = start.addingTimeInterval(1)
+        let descriptor = FetchDescriptor<Event>(
+            predicate: #Predicate { $0.timestamp >= start && $0.timestamp < end })
+        return ((try? modelContext.fetch(descriptor)) ?? [])
+            .first { EventsImportRunner.eventKey($0) == key }
     }
 
     #if os(macOS)
