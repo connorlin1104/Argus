@@ -131,6 +131,8 @@ struct EventsFilterMenu: ToolbarContent {
 struct EventsImportToolbar: ToolbarContent {
     /// Presents the shared import fileImporter in the given mode.
     let present: (ImportPickerMode) -> Void
+    /// Opens the Photos library picker for videos.
+    var presentPhotos: (() -> Void)? = nil
     /// Opens the USB-drive how-to sheet (iOS menu only).
     var showHelp: (() -> Void)? = nil
 
@@ -150,7 +152,7 @@ struct EventsImportToolbar: ToolbarContent {
                     Label("Select Files…", systemImage: "doc.on.doc")
                 }
                 Divider()
-                newEventButton
+                videoButtons
                 if let showHelp {
                     Divider()
                     Button {
@@ -171,7 +173,8 @@ struct EventsImportToolbar: ToolbarContent {
                 } label: {
                     Label("Import Folder…", systemImage: "folder")
                 }
-                newEventButton
+                Divider()
+                videoButtons
             } label: {
                 // Title + icon — the bare glyph alone is ambiguous next to
                 // the selection-mode keep/export icons.
@@ -184,12 +187,21 @@ struct EventsImportToolbar: ToolbarContent {
         }
     }
 
-    /// BUTTON: make an event from any clips (no event.json needed).
-    private var newEventButton: some View {
+    /// BUTTONS: make events from any videos (no event.json needed) — from
+    /// Files, or straight from the Photos library.
+    @ViewBuilder
+    private var videoButtons: some View {
         Button {
             present(.manual)
         } label: {
-            Label("New Event from Clips…", systemImage: "film.stack")
+            Label("Import Videos…", systemImage: "film.stack")
+        }
+        if let presentPhotos {
+            Button {
+                presentPhotos()
+            } label: {
+                Label("Import from Photos…", systemImage: "photo.on.rectangle")
+            }
         }
     }
 }

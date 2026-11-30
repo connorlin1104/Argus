@@ -25,6 +25,14 @@ enum ReverseGeocoder {
         }
     }
 
+    /// Just the city (locality) for a coordinate, for Event.city.
+    static func city(latString: String, lonString: String) async -> String? {
+        guard let lat = Double(latString), let lon = Double(lonString) else { return nil }
+        let placemarks = try? await CLGeocoder()
+            .reverseGeocodeLocation(CLLocation(latitude: lat, longitude: lon))
+        return placemarks?.first?.locality
+    }
+
     private static func formatted(_ p: CLPlacemark) -> String {
         var parts: [String] = []
         if let n = p.subThoroughfare, let s = p.thoroughfare {

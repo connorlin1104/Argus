@@ -124,6 +124,31 @@ struct ManualEventBuilderTests {
                 == base.addingTimeInterval(10))
     }
 
+    @Test func readsPhoneGPSFromISO6709() {
+        let withAltitude = ManualEventBuilder.parseISO6709("+37.3349-122.0090+012.345/")
+        #expect(withAltitude == .init(latitude: 37.3349, longitude: -122.009))
+        let southEast = ManualEventBuilder.parseISO6709("-33.8688+151.2093/")
+        #expect(southEast == .init(latitude: -33.8688, longitude: 151.2093))
+        #expect(ManualEventBuilder.parseISO6709("") == nil)
+        #expect(ManualEventBuilder.parseISO6709("+00.0000+000.0000/") == nil)   // null island
+        #expect(ManualEventBuilder.parseISO6709("not a location") == nil)
+    }
+
+    @Test func clusterLocationIsEarliestFix() {
+        var later = clip("video", at: 60)
+        later.location = .init(latitude: 2, longitude: 2)
+        var first = clip("video", at: 0)
+        first.location = .init(latitude: 1, longitude: 1)
+        #expect(ManualEventBuilder.location(for: [later, first])?.latitude == 1)
+        #expect(ManualEventBuilder.location(for: [clip("front", at: 0)]) == nil)
+    }
+
+    @Test func phoneVideoHasNoTeslaLabel() {
+        #expect(TeslaCamera.displayName(for: ManualEventBuilder.plainVideoCamera).isEmpty)
+        #expect(ManualEventBuilder.camera(for: [clip(ManualEventBuilder.plainVideoCamera, at: 0)])
+                == ManualEventBuilder.plainVideoCamera)
+    }
+
     @Test func prefersFrontCamera() {
         #expect(ManualEventBuilder.camera(for: [clip("back", at: 0), clip("front", at: 0)]) == "front")
         #expect(ManualEventBuilder.camera(for: [clip("back", at: 0), clip("back", at: 60),

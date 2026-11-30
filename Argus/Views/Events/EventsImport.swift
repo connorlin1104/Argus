@@ -14,6 +14,9 @@
 import Foundation
 import SwiftData
 import Observation
+import SwiftUI
+import PhotosUI
+import CoreTransferable
 
 /// Which system picker the shared import `.fileImporter` in EventsListView
 /// presents. Both modes share a single fileImporter because SwiftUI only
@@ -25,8 +28,8 @@ enum ImportPickerMode {
     /// Multi-file fallback for iOS storage providers whose folder picker
     /// won't surface an "Open" affordance.
     case files
-    /// "New Event from Clips…": any videos, no event.json needed
-    /// (RecentClips, loose clips). See ManualEventBuilder.
+    /// "Import Videos…": any videos, no event.json needed
+    /// (RecentClips, loose clips, phone videos). See ManualEventBuilder.
     case manual
 }
 
@@ -74,8 +77,10 @@ final class ImportFeedback {
 
     /// - Parameter emptyMessage: replaces the "no Tesla events found" text
     ///   for import paths that don't need event.json.
+    /// - Parameter successMessage: replaces the drive-oriented success text
+    ///   for imports of plain videos.
     func finish(tally: ImportTally, cancelled: Bool = false, skippedByDateFilter: Int = 0,
-                emptyMessage: String? = nil) {
+                emptyMessage: String? = nil, successMessage: String? = nil) {
         isImporting = false
         startedAt = nil
         if cancelled {
@@ -89,6 +94,8 @@ final class ImportFeedback {
             } else {
                 message = "No Tesla events found in that folder. Pick a TeslaCam, SavedClips, or SentryClips folder — each event folder needs its event.json."
             }
+        } else if let successMessage, tally.insertedEvents > 0 {
+            message = successMessage
         } else if tally.insertedEvents == 0 {
             message = "Nothing new to import — \(count(tally.skippedEvents, "event")) in that folder \(tally.skippedEvents == 1 ? "is" : "are") already imported."
         } else {
@@ -180,24 +187,80 @@ enum EventsImportRunner {
     @MainActor
     static func handleManual(result: Result<[URL], Error>, modelContext: ModelContext) {
         guard case .success(let urls) = result, !urls.isEmpty else { return }
-        launch { await runManualImport(urls: urls, modelContext: modelContext) }
+        launch {
+            ImportFollowUpScheduler.shared.importWillStart()
+            ImportFeedback.shared.begin()
+            let accessed: [URL] = urls.filter { $0.startAccessingSecurityScopedResource() }
+            defer { accessed.forEach { $0.stopAccessingSecurityScopedResource() } }
+            // TEXT: Files videos play from where they were picked.
+            await importManualFiles(
+                urls: urls, modelContext: modelContext,
+                note: "Leave the files where they are — Argus plays them from there.",
+                emptyMessage: "Couldn't make an event from those files. Pick one or more video clips (.mp4 or .mov).")
+        }
     }
 
+    /// Videos picked from the Photos library. They have no lasting file URL,
+    /// so each is copied into the app's ClipStore first and plays from there.
     @MainActor
-    private static func runManualImport(urls: [URL], modelContext: ModelContext) async {
-        ImportFollowUpScheduler.shared.importWillStart()
-        ImportFeedback.shared.begin()
-        let accessed: [URL] = urls.filter { $0.startAccessingSecurityScopedResource() }
-        defer { accessed.forEach { $0.stopAccessingSecurityScopedResource() } }
+    static func handlePhotos(items: [PhotosPickerItem], modelContext: ModelContext) {
+        guard !items.isEmpty else { return }
+        launch {
+            ImportFollowUpScheduler.shared.importWillStart()
+            ImportFeedback.shared.begin()
+            var urls: [URL] = []
+            for (index, item) in items.enumerated() {
+                if Task.isCancelled { break }
+                ImportFeedback.shared.progress(processed: index, total: items.count)
+                do {
+                    if let movie = try await item.loadTransferable(type: PickedMovie.self) {
+                        urls.append(movie.url)
+                    }
+                } catch {
+                    print("Photos import failed for one video: \(error)")
+                }
+            }
+            ImportFeedback.shared.progress(processed: urls.count, total: items.count)
+            await importManualFiles(
+                urls: urls, modelContext: modelContext,
+                note: nil,
+                emptyMessage: "Couldn't load those videos from Photos. Check there's enough free space and try again.")
+            // Copies that didn't become a clip (already imported, unreadable)
+            // would otherwise sit in app storage unseen until next launch.
+            for url in urls {
+                let name = url.lastPathComponent
+                let referenced = FetchDescriptor<VideoRecording>(
+                    predicate: #Predicate<VideoRecording> { $0.localFileName == name })
+                if ((try? modelContext.fetchCount(referenced)) ?? 0) == 0 {
+                    ClipStore.delete(fileName: name)
+                }
+            }
+        }
+    }
 
+    /// Shared tail of the Files and Photos video imports: group into events,
+    /// fill in location, save, and queue the scan + summary.
+    @MainActor
+    private static func importManualFiles(urls: [URL], modelContext: ModelContext,
+                                          note: String?, emptyMessage: String) async {
         let session = ImportSession(modelContext: modelContext)
         for (event, videos) in await ManualEventBuilder.build(files: urls) {
-            ManualEventBuilder.borrowLocation(for: event, modelContext: modelContext)
+            if event.estLatitude.isEmpty {
+                // No GPS in the file (Tesla clips never have it): borrow it
+                // from an imported event on the same drive.
+                ManualEventBuilder.borrowLocation(for: event, modelContext: modelContext)
+            } else if let city = await ReverseGeocoder.city(latString: event.estLatitude,
+                                                            lonString: event.estLongitude) {
+                event.city = city
+            }
             session.persist(event: event, videos: videos)
         }
-        // TEXT: shown when none of the picked files could be read as video.
+        let tally = session.tally
+        // TEXT: success banner for video imports (no drive involved).
+        var success = "Imported \(tally.insertedVideos) video\(tally.insertedVideos == 1 ? "" : "s") as \(tally.insertedEvents) event\(tally.insertedEvents == 1 ? "" : "s"). Each one appears once it's analyzed."
+        if let note { success += " " + note }
         session.finish(cancelled: Task.isCancelled, modelContext: modelContext,
-                       emptyMessage: "Couldn't make an event from those files. Pick one or more video clips (.mp4 or .mov).")
+                       emptyMessage: emptyMessage, successMessage: success)
     }
 
     @MainActor
@@ -344,7 +407,7 @@ final class ImportSession {
     /// Once-per-import follow-ups over everything that landed — also runs on
     /// cancel, so partial imports still get zones, trips, and analysis.
     func finish(cancelled: Bool, skippedByDateFilter: Int = 0, modelContext: ModelContext,
-                emptyMessage: String? = nil) {
+                emptyMessage: String? = nil, successMessage: String? = nil) {
         // Tag the new events with any geofence they fall inside, so zones
         // show up right after import instead of waiting for a manual recompute.
         if !freshEvents.isEmpty {
@@ -380,8 +443,14 @@ final class ImportSession {
         print("Import: events +\(tally.insertedEvents)/-\(tally.skippedEvents), videos +\(tally.insertedVideos)/-\(tally.skippedVideos)\(cancelled ? " (cancelled)" : "")")
         ImportFeedback.shared.finish(tally: tally, cancelled: cancelled,
                                      skippedByDateFilter: skippedByDateFilter,
-                                     emptyMessage: emptyMessage)
+                                     emptyMessage: emptyMessage,
+                                     successMessage: successMessage)
 
+        // Clips this import brought in may cover events that were incomplete
+        // before — retry those in the same pass.
+        if !freshVideos.isEmpty {
+            ImportFollowUpScheduler.shared.retryIncompleteEvents(modelContext: modelContext)
+        }
         // Autonomous follow-ups (AI summaries + Vision clip scans) are queued
         // rather than started here: the scheduler waits until every in-flight
         // import has landed plus a quiet period, then runs the merged batch.
@@ -415,5 +484,23 @@ final class ImportSession {
         descriptor.propertiesToFetch = [\.source, \.camera, \.timestamp]
         let existing = (try? modelContext.fetch(descriptor)) ?? []
         return Set(existing.map(EventsImportRunner.eventKey))
+    }
+}
+
+/// A video handed over by the Photos picker, copied into ClipStore under a
+/// unique name (Photos filenames like IMG_0001.MOV repeat across libraries).
+struct PickedMovie: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            let source = received.file
+            let bytes = Int64((try? source.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+            guard ClipStore.hasSpace(for: bytes) else { throw CocoaError(.fileWriteOutOfSpace) }
+            let ext = source.pathExtension.isEmpty ? "mov" : source.pathExtension.lowercased()
+            let destination = ClipStore.url(forFileName: "photos-\(UUID().uuidString).\(ext)")
+            try FileManager.default.copyItem(at: source, to: destination)
+            return PickedMovie(url: destination)
+        }
     }
 }

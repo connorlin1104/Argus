@@ -100,7 +100,8 @@ vector CGContext PDF; stills picked from persisted detection markers
 - ~~Detected-path trajectory overlay on video playback~~ — DONE (Nov 29):
   fading red path + feet ring per person on each camera tile, P / walking-
   figure toggle. Built from stored `DetectionMarker` positions; legacy
-  events need Settings → Analyze Behaviors first.
+  events without positions show no path (the Analyze Behaviors button was
+  removed Nov 30; new imports classify automatically).
 - ~~Harden `ImportFollowUpScheduler` / `IncompleteEventDetector`~~ — DONE
   (Nov 30). Drains are serialized, so two can no longer race the
   single-flight analyzer and reveal events that were never scanned. Events
@@ -108,8 +109,10 @@ vector CGContext PDF; stills picked from persisted detection markers
   events with reachable footage get their lost scan + summary re-queued,
   once per event, so a crashing clip can't crash-loop.
 - ~~Manual event creation from arbitrary footage~~ — DONE (Nov 30). Import
-  menu → New Event from Clips… takes any videos (RecentClips, loose clips,
-  non-Tesla files) and makes one event per continuous stretch
-  (`ManualEventBuilder`). Location comes from the nearest imported event,
-  then the event goes through the normal scan + summary pipeline. Videos
+  menu → Import Videos… (Files) or Import from Photos… takes any videos
+  (RecentClips, loose clips, phone videos) and makes one event per
+  continuous stretch (`ManualEventBuilder`). Phone videos use their
+  embedded date + GPS and play as one unlabeled video (no camera grid);
+  Tesla clips borrow location from the nearest imported event. Then the
+  normal scan + summary pipeline runs. Videos
   tab "Transfer to Events" now gets the same zone, trip, scan and summary.

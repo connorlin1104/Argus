@@ -29,6 +29,7 @@
 import SwiftUI
 import SwiftData
 import QuickLook
+import PhotosUI
 
 struct EventsListView: View {
     @State private var filterState = EventsListFilterState()
@@ -74,6 +75,9 @@ private struct EventsListRoot: View {
     /// binding first.
     @State private var importPickerMode: ImportPickerMode = .folder
     @State private var showImportPicker: Bool = false
+    /// Photos library picker for "Import from Photos…".
+    @State private var showPhotosPicker: Bool = false
+    @State private var photoSelection: [PhotosPickerItem] = []
 
     // === Import instructions (iOS) ===
     /// The very first Import tap detours through the how-to sheet — finding a
@@ -326,6 +330,17 @@ private struct EventsListRoot: View {
                     case .manual:
                         EventsImportRunner.handleManual(result: result, modelContext: modelContext)
                     }
+                }
+                // Original files (.current), not transcoded copies: keeps
+                // the recording date and GPS the camera embedded.
+                .photosPicker(isPresented: $showPhotosPicker,
+                              selection: $photoSelection,
+                              matching: .videos,
+                              preferredItemEncoding: .current)
+                .onChange(of: photoSelection) { _, items in
+                    guard !items.isEmpty else { return }
+                    EventsImportRunner.handlePhotos(items: items, modelContext: modelContext)
+                    photoSelection = []
                 }
         }
         .environment(\.openEvent, OpenEventAction { event in
@@ -818,6 +833,7 @@ private struct EventsListRoot: View {
         }
         EventsImportToolbar(
             present: { presentImportPicker($0) },
+            presentPhotos: { showPhotosPicker = true },
             showHelp: { presentImportInstructions() }
         )
     }
