@@ -98,8 +98,16 @@ final class ImportFollowUpScheduler {
         }
         // Skip anything the user deleted while it sat in the queue — touching
         // a deleted model's properties traps.
-        let events = pendingEvents.filter { !$0.isDeleted && $0.modelContext != nil }
-        let videos = pendingVideos.filter { !$0.isDeleted && $0.modelContext != nil }
+        var seenEvents = Set<ObjectIdentifier>()
+        let events = pendingEvents.filter {
+            !$0.isDeleted && $0.modelContext != nil && seenEvents.insert(ObjectIdentifier($0)).inserted
+        }
+        // Deduped: a post-import incomplete retry can queue the same fresh
+        // clip the import itself queued.
+        var seenVideos = Set<ObjectIdentifier>()
+        let videos = pendingVideos.filter {
+            !$0.isDeleted && $0.modelContext != nil && seenVideos.insert(ObjectIdentifier($0)).inserted
+        }
         pendingEvents = []
         pendingVideos = []
         guard !events.isEmpty || !videos.isEmpty else { return }
@@ -142,8 +150,9 @@ final class ImportFollowUpScheduler {
             }
             let liveVideos = chunk.videos.filter { !$0.isDeleted && $0.modelContext != nil }
             let chunk = (event: chunk.event, videos: liveVideos)
+            var scannedCount = 0
             if !chunk.videos.isEmpty {
-                await VideoAnalysisRunner.runAnalysis(
+                scannedCount = await VideoAnalysisRunner.runAnalysis(
                     videos: chunk.videos,
                     analyzer: VideoAnalyzer.shared,
                     modelContext: modelContext,
@@ -155,7 +164,11 @@ final class ImportFollowUpScheduler {
                     maxConcurrent: priorityConcurrency
                 )
             }
-            if EventSummarizer.isAvailable {
+            // Every clip unreachable or undecodable: nothing was analyzed,
+            // so a summary would wrongly claim "no activity". This was the
+            // "68 clips in 2 seconds" pass that marked everything complete.
+            let scanFailed = !chunk.videos.isEmpty && scannedCount == 0
+            if EventSummarizer.isAvailable && !scanFailed {
                 await EventsImportRunner.autoSummaryRunner.runAndWait(
                     events: [chunk.event],
                     modelContext: modelContext
@@ -176,8 +189,8 @@ final class ImportFollowUpScheduler {
             // gets the Incomplete chip instead of silently looking done; a
             // completed pass clears the flag, so re-running analysis on a
             // rescued event self-heals.
-            chunk.event.analysisIncomplete = chunk.videos.isEmpty
-                && !storeHasClips(for: chunk.event, modelContext: modelContext)
+            chunk.event.analysisIncomplete = scanFailed || (chunk.videos.isEmpty
+                && !storeHasClips(for: chunk.event, modelContext: modelContext))
             chunk.event.isPendingAnalysis = false
             do { try modelContext.save() } catch {
                 print("modelContext.save failed: \(error)")
@@ -256,6 +269,61 @@ final class ImportFollowUpScheduler {
         enqueue(events: retryEvents,
                 videos: clips(for: retryEvents, modelContext: modelContext),
                 modelContext: modelContext)
+    }
+
+    /// UserDefaults key: incomplete events already retried automatically
+    /// with the same footage, so a file that never decodes isn't rescanned
+    /// on every launch.
+    static let incompleteRetryKeysKey = "incompleteAutoRetriedEventKeys"
+
+    /// Automatic stand-in for the old Settings "Re-run Analysis" button:
+    /// re-queue incomplete events whose footage can be opened right now
+    /// (drive plugged back in, or clips imported since). Each event is
+    /// retried once per launch-with-footage, keyed by event + clip count so
+    /// newly imported clips earn it another try. Call at launch (after the
+    /// stranded rescue) and after each import.
+    func retryIncompleteEvents(modelContext: ModelContext) {
+        let incomplete = IncompleteEventDetector.incompleteEvents(modelContext: modelContext)
+        guard !incomplete.isEmpty else { return }
+        var tried = UserDefaults.standard.stringArray(forKey: Self.incompleteRetryKeysKey) ?? []
+        var retry: [Event] = []
+        for event in incomplete {
+            let clips = clips(for: [event], modelContext: modelContext)
+            let reachable = clips.filter { clip in
+                guard let url = BookmarkResolver.resolveURL(for: clip) else { return false }
+                let didAccess = url.startAccessingSecurityScopedResource()
+                defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+                return FileManager.default.isReadableFile(atPath: url.path)
+            }
+            guard !reachable.isEmpty else { continue }
+            let key = EventsImportRunner.eventKey(event) + "|\(clips.count)"
+            guard !tried.contains(key) else { continue }
+            tried.append(key)
+            // Left visible: the pass fills markers + summary in place and
+            // clears the Incomplete chip when it succeeds.
+            retry.append(event)
+        }
+        guard !retry.isEmpty else { return }
+        // TUNING: cap the remembered keys so the entry can't grow unbounded.
+        UserDefaults.standard.set(Array(tried.suffix(500)), forKey: Self.incompleteRetryKeysKey)
+        enqueue(events: retry, videos: clips(for: retry, modelContext: modelContext),
+                modelContext: modelContext)
+    }
+
+    /// Automatic stand-in for the old "Generate Summaries for All Events"
+    /// button: summarize events that never got one (imported before the
+    /// summarizer existed, or while Apple Intelligence was off). Skips
+    /// events queued or incomplete — those get summarized by their scan —
+    /// and "no activity" results, so launches don't redo finished work.
+    func backfillSummaries(modelContext: ModelContext) {
+        guard EventSummarizer.isAvailable else { return }
+        let events = (try? modelContext.fetch(FetchDescriptor<Event>())) ?? []
+        let pending = events.filter {
+            !$0.isPendingAnalysis && !$0.analysisIncomplete
+                && EventSummarizer.neverSummarized($0.summary)
+        }
+        guard !pending.isEmpty else { return }
+        EventsImportRunner.autoSummaryRunner.run(events: pending, modelContext: modelContext)
     }
 
     /// Queue already-stored events for a follow-up pass outside an import

@@ -105,6 +105,11 @@ struct MainView: View {
             healOversizedWindows()
             #endif
             ImportFollowUpScheduler.shared.releaseStrandedEvents(modelContext: modelContext)
+            // What the Settings re-run / summarize buttons used to do, now
+            // automatic: retry incomplete events whose footage is reachable,
+            // and summarize events that never got a summary.
+            ImportFollowUpScheduler.shared.retryIncompleteEvents(modelContext: modelContext)
+            ImportFollowUpScheduler.shared.backfillSummaries(modelContext: modelContext)
             WeeklyDigestScheduler.reschedule(modelContext: modelContext)
             if !didBackfillKeptOnDevice {
                 EventFootageKeeper.backfillKeptFlags(modelContext: modelContext)

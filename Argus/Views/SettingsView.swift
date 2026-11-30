@@ -30,7 +30,6 @@ struct SettingsView: View {
 
     @State private var showPicker: Bool = false
     @State private var showAddPlate: Bool = false
-    @State private var summaryRunner = AutoSummaryRunner()
     /// Shown in the delete-all footer. Cached counts instead of @Querys —
     /// a query materialized every Event each time the Settings tab appeared.
     @State private var eventCount: Int = 0
@@ -41,13 +40,7 @@ struct SettingsView: View {
     @State private var storedBytes: Int64 = 0
     /// Confirmation gate for the destructive "Delete all events" action.
     @State private var confirmDeleteAll: Bool = false
-    /// Alert shown when the summary button can't start a run (model
-    /// unavailable, nothing to summarize). The button must always respond
-    /// to a tap — App Review flagged the old silent no-op as a bug.
-    @State private var summaryNotice: String = ""
-    @State private var showSummaryNotice: Bool = false
-    /// Feedback for the incomplete-imports actions. Like the summary button,
-    /// they always respond to a tap: with nothing incomplete, the tap says so
+    /// Feedback for the remove-incomplete action. It always responds to a tap: with nothing incomplete, the tap says so
     /// instead of silently doing nothing.
     @State private var incompleteNotice: String = ""
     @State private var showIncompleteNotice: Bool = false
@@ -73,16 +66,11 @@ struct SettingsView: View {
 
     /// Targeted plate scan: analyzes only the never-scanned clips covering an
     /// event. A quit or unplug during the post-import pass leaves events
-    /// without plate reads, so watchlist/search match on nothing — and the
-    /// Videos tab's fix for that is a full-library scan nobody runs on
-    /// thousands of clips.
+    /// without plate reads, so watchlist/search match on nothing — and a
+    /// full-library scan is too slow to run on thousands of clips.
     @State private var isPlateScanning: Bool = false
     @State private var plateScanNotice: String = ""
     @State private var showPlateScanNotice: Bool = false
-
-    @State private var isBehaviorScanning: Bool = false
-    @State private var behaviorScanNotice: String = ""
-    @State private var showBehaviorScanNotice: Bool = false
 
     @AppStorage(ArgusApp.iCloudSyncDefaultsKey)
     private var iCloudSyncEnabled: Bool = false
@@ -145,9 +133,8 @@ struct SettingsView: View {
 
     // MARK: - Analysis
 
-    /// Everything that (re)computes data about the library: plate scans,
-    /// rescuing incomplete imports, and AI summaries. Grouped by what the
-    /// user is trying to do, not by which subsystem runs it.
+    /// Manual analysis over older footage. Everything else (behaviors,
+    /// incomplete-import retries, summaries) runs on its own.
     private var analysisSection: some View {
         Section("Analysis") {
             // BUTTON: scan event-covering clips that were never analyzed so
@@ -171,69 +158,9 @@ struct SettingsView: View {
             } message: {
                 Text(plateScanNotice)
             }
-            // BUTTON: re-scan event clips whose markers predate behavior
-            // classification (no stored positions) so existing events pick up
-            // movement-pattern chips. Always responds: with nothing to scan,
-            // the tap says so.
-            Button {
-                handleBehaviorScanTap()
-            } label: {
-                if isBehaviorScanning {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("Analyzing event clips…")
-                    }
-                } else {
-                    Label("Analyze Behaviors in Event Clips", systemImage: "figure.walk.motion")
-                }
-            }
-            .disabled(isBehaviorScanning)
-            .alert("Behavior Analysis", isPresented: $showBehaviorScanNotice) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(behaviorScanNotice)
-            }
-            // BUTTON: re-queue incomplete events through the normal
-            // post-import scan + summary pipeline.
-            Button {
-                handleRerunIncompleteTap()
-            } label: {
-                Label("Re-run Analysis on Incomplete Events", systemImage: "arrow.clockwise")
-            }
-            .alert("Incomplete Imports", isPresented: $showIncompleteNotice) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(incompleteNotice)
-            }
-            // BUTTON: backfill summaries for every event without one. Always
-            // visible, even on devices without Apple Intelligence, so the
-            // feature is discoverable rather than looking concealed; when a
-            // run can't start the tap explains why in an alert instead of
-            // silently doing nothing — App Review filed the old inert row
-            // as "app not responsive".
-            Button {
-                handleSummarizeAllTap()
-            } label: {
-                Label("Generate Summaries for All Events", systemImage: "sparkles")
-            }
-            .disabled(summaryRunner.isRunning)
-            .alert("On-Device Summaries", isPresented: $showSummaryNotice) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(summaryNotice)
-            }
-            if summaryRunner.isRunning {
-                ProgressView(value: summaryRunner.progress) {
-                    Text(summaryRunner.currentLabel)
-                        .font(.caption.monospacedDigit())
-                }
-                Button("Cancel") { summaryRunner.cancel() }
-                    .buttonStyle(.bordered)
-            } else if let reason = EventSummarizer.unavailabilityExplanation {
-                Text(reason)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            // Behavior scans, incomplete-event re-runs, and summaries all
+            // run automatically now (imports + launch), so they have no
+            // buttons. The plate scan stays: it sweeps older clips.
         }
     }
 
@@ -353,6 +280,11 @@ struct SettingsView: View {
             } message: {
                 Text("These events never finished importing — the app quit mid-import or their video clips were never selected. Original files on disk are untouched, so you can import them again.")
             }
+            .alert("Incomplete Imports", isPresented: $showIncompleteNotice) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(incompleteNotice)
+            }
             // BUTTON: wipe everything (events + video records + the app's
             // stored clip copies). Geofences and watchlist entries are kept.
             Button("Delete All Videos…", role: .destructive) {
@@ -385,26 +317,6 @@ struct SettingsView: View {
         eventCount = (try? modelContext.fetchCount(FetchDescriptor<Event>())) ?? 0
         videoCount = (try? modelContext.fetchCount(FetchDescriptor<VideoRecording>())) ?? 0
         storedBytes = ClipStore.totalBytes()
-    }
-
-    // MARK: - Incomplete imports
-
-    /// Hide the incomplete events again and feed them back through the same
-    /// scheduler pipeline imports use — scan, summarize, reveal one by one.
-    private func handleRerunIncompleteTap() {
-        let incomplete = IncompleteEventDetector.incompleteEvents(modelContext: modelContext)
-        guard !incomplete.isEmpty else {
-            incompleteNotice = "No incomplete imports found — every event finished analyzing."
-            showIncompleteNotice = true
-            return
-        }
-        let videos = ImportFollowUpScheduler.shared.clips(for: incomplete, modelContext: modelContext)
-        for event in incomplete { event.isPendingAnalysis = true }
-        try? modelContext.save()
-        ImportFollowUpScheduler.shared.enqueue(events: incomplete, videos: videos,
-                                               modelContext: modelContext)
-        incompleteNotice = "Re-analyzing \(incomplete.count) event\(incomplete.count == 1 ? "" : "s"). Each one reappears in the Events list as soon as it finishes."
-        showIncompleteNotice = true
     }
 
     private var storedSizeText: String {
@@ -513,7 +425,7 @@ struct SettingsView: View {
     private func handlePlateScanTap() {
         guard !isPlateScanning else { return }
         guard !VideoAnalyzer.shared.isAnalyzing else {
-            plateScanNotice = "A video scan is already running — check the Videos tab for its progress."
+            plateScanNotice = "A video scan is already running — its progress shows at the top of the Events tab."
             showPlateScanNotice = true
             return
         }
@@ -535,7 +447,7 @@ struct SettingsView: View {
             return
         }
         isPlateScanning = true
-        plateScanNotice = "Scanning \(clips.count) clip\(clips.count == 1 ? "" : "s") for plates and activity. Keep the drive plugged in — progress shows in the Videos tab."
+        plateScanNotice = "Scanning \(clips.count) clip\(clips.count == 1 ? "" : "s") for plates and activity. Keep the drive plugged in — progress shows at the top of the Events tab."
         showPlateScanNotice = true
         Task {
             await VideoAnalysisRunner.runAnalysis(
@@ -555,62 +467,6 @@ struct SettingsView: View {
                 }
             }
             isPlateScanning = false
-            refreshCounts()
-        }
-    }
-
-    /// Re-scan event-covering clips whose markers carry no position data —
-    /// either never analyzed, or analyzed before behavior classification
-    /// existed. The re-scan overwrites markers (now position-enriched),
-    /// unions behaviors onto events, and only touches placeholder summaries,
-    /// so running it repeatedly is safe.
-    private func handleBehaviorScanTap() {
-        guard !isBehaviorScanning else { return }
-        guard !VideoAnalyzer.shared.isAnalyzing else {
-            behaviorScanNotice = "A video scan is already running — check the Videos tab for its progress."
-            showBehaviorScanNotice = true
-            return
-        }
-        let allClips = (try? modelContext.fetch(FetchDescriptor<VideoRecording>())) ?? []
-        let timestamps = fetchAllEvents().map(\.timestamp)
-        let candidates = allClips.filter { clip in
-            guard timestamps.contains(where: {
-                EventClipMatcher.covers(start: clip.startTime, end: clip.endTime, timestamp: $0)
-            }) else { return false }
-            if clip.markersJSON.isEmpty { return true }
-            // Legacy scan: human markers without positions can't feed the
-            // trajectory rules. Clips with no human markers have nothing to
-            // classify and are skipped.
-            return clip.markers.contains { $0.kind == "human" && $0.x == nil }
-        }
-        guard !candidates.isEmpty else {
-            behaviorScanNotice = "Every clip covering an event has already been analyzed for behaviors."
-            showBehaviorScanNotice = true
-            return
-        }
-        // Clips still referencing a detached drive can't be decoded — count
-        // them for the notice instead of letting them fail silently.
-        let scannable = candidates.filter { BookmarkResolver.resolveURL(for: $0) != nil }
-        let unreachable = candidates.count - scannable.count
-        guard !scannable.isEmpty else {
-            behaviorScanNotice = "\(unreachable) clip\(unreachable == 1 ? " is" : "s are") on a drive that isn't connected — plug it in and run this again."
-            showBehaviorScanNotice = true
-            return
-        }
-        isBehaviorScanning = true
-        var notice = "Analyzing \(scannable.count) clip\(scannable.count == 1 ? "" : "s") for movement patterns. Progress shows in the Videos tab."
-        if unreachable > 0 {
-            notice += " \(unreachable) clip\(unreachable == 1 ? " is" : "s are") on a drive that isn't connected and will be skipped — plug it in and run this again."
-        }
-        behaviorScanNotice = notice
-        showBehaviorScanNotice = true
-        Task {
-            await VideoAnalysisRunner.runAnalysis(
-                videos: scannable,
-                analyzer: VideoAnalyzer.shared,
-                modelContext: modelContext
-            )
-            isBehaviorScanning = false
             refreshCounts()
         }
     }
@@ -637,31 +493,6 @@ struct SettingsView: View {
             showIncompleteNotice = true
         } else {
             pendingIncompleteRemoval = incomplete
-        }
-    }
-
-    // MARK: - AI summaries
-
-    private func handleSummarizeAllTap() {
-        if let reason = EventSummarizer.unavailabilityExplanation {
-            summaryNotice = reason
-            showSummaryNotice = true
-            return
-        }
-        let events = fetchAllEvents()
-        let pending = events.filter { EventSummarizer.isPlaceholderSummary($0.summary) }
-        if events.isEmpty {
-            summaryNotice = "There are no events to summarize yet. Import dashcam footage from the Events tab first."
-            showSummaryNotice = true
-        } else if pending.isEmpty {
-            summaryNotice = "All \(events.count) events already have summaries."
-            showSummaryNotice = true
-        } else {
-            SettingsBulkActions.summarizeAll(
-                events: events,
-                modelContext: modelContext,
-                runner: summaryRunner
-            )
         }
     }
 

@@ -34,14 +34,4 @@ enum SettingsBulkActions {
         recomputeZones(events: events, fences: fences)
     }
 
-    // MARK: - AI summary backfill
-
-    /// Kick off an AutoSummaryRunner over every event without a summary.
-    @MainActor
-    static func summarizeAll(events: [Event],
-                             modelContext: ModelContext,
-                             runner: AutoSummaryRunner) {
-        runner.run(events: events, modelContext: modelContext)
-    }
-
 }

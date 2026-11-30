@@ -499,6 +499,13 @@ enum EventSummarizer {
     /// no-activity / vehicles-only placeholders, or the unsupported-device
     /// notice — so a later scan that finds real detections knows it may
     /// overwrite them.
+    /// True when the event was never actually summarized: empty, or stamped
+    /// while the device couldn't run the model. Narrower than
+    /// isPlaceholderSummary, whose "no activity" texts are real results.
+    static func neverSummarized(_ text: String) -> Bool {
+        text.isEmpty || text == unsupportedDeviceText
+    }
+
     static func isPlaceholderSummary(_ text: String) -> Bool {
         text.isEmpty || text == unsupportedDeviceText
             || text.hasSuffix(noActivityTail) || text.hasSuffix(vehiclesOnlyTail)

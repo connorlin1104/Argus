@@ -6,8 +6,8 @@
 //  killed session (analysisIncomplete stamped at launch by
 //  ImportFollowUpScheduler), or left with no clip covering their timestamp
 //  (a cancelled copy or a file-picker selection that grabbed event.json
-//  without its mp4s). Backs the Settings "re-run analysis" / "remove
-//  incomplete imports" actions.
+//  without its mp4s). Backs the automatic retry in ImportFollowUpScheduler
+//  and the Settings "remove incomplete imports" action.
 //
 
 import Foundation

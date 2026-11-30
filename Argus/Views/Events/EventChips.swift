@@ -175,7 +175,7 @@ struct IncompleteChip: View {
             .padding(.vertical, 3)
             .foregroundStyle(.pink)
             .liquidGlassChip(tint: .pink)
-            .help("This event's import didn't finish analyzing. Re-run analysis or remove incomplete imports from Settings.")
+            .help("This event's footage couldn't be analyzed. Argus retries on its own when the footage is reachable, or you can remove incomplete imports in Settings.")
     }
 }
 

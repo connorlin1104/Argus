@@ -34,14 +34,18 @@ enum VideoAnalysisRunner {
     ///   Defaults to the thermally-safe bulk value; the post-import scheduler
     ///   passes a higher value for the small per-event priority slices so the
     ///   event the user is waiting on finishes sooner.
+    /// - Returns: how many clips were actually scanned. Unreachable files
+    ///   and failed decodes still tick the progress bar but don't count, so
+    ///   the caller can tell "analyzed" from "skipped everything".
     @MainActor
+    @discardableResult
     static func runAnalysis(
         videos: [VideoRecording],
         analyzer: VideoAnalyzer,
         modelContext: ModelContext,
         manageBatch: Bool = true,
         maxConcurrent: Int = maxConcurrentScans
-    ) async {
+    ) async -> Int {
         if manageBatch { analyzer.beginBatch(total: videos.count) }
         defer { if manageBatch { analyzer.endBatch() } }
 
@@ -53,11 +57,10 @@ enum VideoAnalysisRunner {
                 analyzer.tickBatch(label: "Skipped (bookmark)")
                 continue
             }
-            let (_, cameraName) = parseFilename(url.lastPathComponent)
             items.append(ScanItem(
                 index: index,
                 url: url,
-                vfovDegrees: TeslaCamera.verticalFOVDegrees(for: cameraName)
+                vfovDegrees: TeslaCamera.verticalFOVDegrees(for: video.camera)
             ))
         }
 
@@ -66,6 +69,7 @@ enum VideoAnalysisRunner {
         // finishes, so the model writes stay serialized while detection
         // overlaps across clips.
         var interrupted: [ScanItem] = []
+        var scanned = 0
         await withTaskGroup(of: (item: ScanItem, scan: ClipScanResult).self) { group in
             var next = 0
             func addNextScan() {
@@ -101,6 +105,7 @@ enum VideoAnalysisRunner {
                     analyzer: analyzer,
                     modelContext: modelContext
                 )
+                scanned += 1
                 analyzer.tickBatch(label: "Done \(video.url.lastPathComponent)")
             }
         }
@@ -126,9 +131,11 @@ enum VideoAnalysisRunner {
                     analyzer: analyzer,
                     modelContext: modelContext
                 )
+                scanned += 1
                 analyzer.tickBatch(label: "Done \(video.url.lastPathComponent)")
             }
         }
+        return scanned
     }
 
     /// Write one clip's detection results back into the store: markers on the
@@ -145,7 +152,11 @@ enum VideoAnalysisRunner {
         let summary = VideoAnalyzer.summarize(detections: detections)
         let tag = classifyEventTag(summary)
         let behaviors = BehaviorClassifier.classify(detections: detections)
-        let (startTime, cameraName) = parseFilename(video.url.lastPathComponent)
+        // The stored start time and camera, not a re-parse of the filename:
+        // phone videos have no Tesla filename, and parsing gave nil, so
+        // their plates, behaviors, and proximity never reached the event.
+        let startTime: Date? = video.startTime
+        let cameraName = video.camera
 
         // Persist detection markers so the scrubber can show them later.
         // Human markers also carry their bbox center/height and distance
