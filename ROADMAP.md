@@ -8,8 +8,11 @@ Status: 1.2 (build 4) approved and live on the App Store (Nov 2026),
 shipping Tier 0 fixes, Evidence Package export, natural-language search,
 and Tier 2 behavior classification. Remaining untested paths all need
 the Tesla drive on hand: behavior backfill scan, its detached-drive
-alert, idempotent re-run, and the detached-drive export warning. Next
-up: pick from Tier 2 #4 (re-ID spike), Tier 3, or Tier 4.
+alert, idempotent re-run, and the detached-drive export warning.
+
+In progress for 1.3 (Nov 29, built, needs on-device testing): trajectory
+overlay, local notifications, weekly digest. Re-ID spike written up.
+Next up after that: redesigned import walkthrough.
 
 ## Tier 0 — Bug fixes (shipped in 1.2)
 
@@ -43,15 +46,26 @@ vector CGContext PDF; stills picked from persisted detection markers
    libraries backfill via Settings → Analyze Behaviors in Event Clips.
    No new ML — enriched `DetectionMarker` positions enable future
    re-classification without a Vision re-scan.
-4. **Person/vehicle re-identification** — "same person appeared 3× this
-   week" via Vision feature prints: appearance clustering, explicitly not
-   facial identification. Needs a feasibility spike before committing.
+4. **Person/vehicle re-identification** — spike DONE, see
+   `docs/reid-spike.md`. Split decision:
+   - **Vehicles by plate: GO.** "Plate seen on N events this week" from the
+     already-stored, consensus-verified `Event.plateText`. No new Vision work.
+   - **People by appearance: conditional.** Run the harness
+     (`docs/reid-spike-prototype.swift`) on labeled real crops first; go only
+     at AUC >= 0.90 on same-camera different-person pairs. Even then the
+     claim stays "similar-looking person (same outfit) returned", never
+     identity across days.
 
 ## Tier 3 — Proactivity & reach
 
-5. **Notifications / weekly digest** — local notification on watchlist
-   match or high-score event; LLM-generated weekly rollup of notable
-   events.
+5. **Notifications / weekly digest** — notification plumbing DONE
+   (`ArgusNotifier`, Settings toggle + test button, analysis-finished alert
+   when Argus isn't frontmost). Fact check: iOS suspends the app on lock and
+   video decode fails in the background, so "lock the phone and get pinged
+   when analysis is done" only works on macOS today; iOS 26
+   `BGContinuedProcessingTask` is worth a device test but reportedly pauses
+   while locked. Weekly digest: IN PROGRESS. Still to pick: watchlist-match
+   and high-score-event notifications.
 6. **iOS gap closing** — multi-cam grid playback and clip export parity
    (both currently macOS-only).
 
@@ -60,17 +74,17 @@ vector CGContext PDF; stills picked from persisted detection markers
 - ~~Natural-language search over AI summaries~~ — DONE, shipped early as
   part of 1.2 (two-stage on-device FoundationModels pipeline, now
   behavior-aware).
-- **Better import instructions** — the how-to-import sheet
-  (`ImportInstructionsSheet`) is six text steps; testers still stumble on
-  the Files-app dance. Add an animated walkthrough of finding the drive
-  and opening TeslaCam — authored as a GIF, but likely embedded as a
-  short looping video or frame sequence, since SwiftUI has no native GIF
-  playback and a video asset is smaller at screen-recording sizes.
-  Consider one loop per tricky step (find the drive, the no-Open-button
-  fallback) rather than a single long one.
-- Detected-path trajectory overlay on video playback — cheaper than
-  originally scoped: Tier 2 now persists per-frame x/y/height on
-  `DetectionMarker`, so the path data already exists.
+- **Redesigned import walkthrough** — NEXT. Replace the one big text-heavy
+  popup (`ImportInstructionsSheet`, six text steps) with a step-by-step
+  visual guide; testers still stumble on the Files-app dance. Each step
+  gets a short looping video/GIF showing exactly where to tap (find the
+  drive, open TeslaCam, the no-Open-button fallback). Connor has a specific
+  design in mind — get it from him before building. SwiftUI has no native
+  GIF playback, so loops likely ship as small video assets.
+- ~~Detected-path trajectory overlay on video playback~~ — DONE (Nov 29):
+  fading red path + feet ring per person on each camera tile, P / walking-
+  figure toggle. Built from stored `DetectionMarker` positions; legacy
+  events need Settings → Analyze Behaviors first.
 - Harden `ImportFollowUpScheduler` / `IncompleteEventDetector`
   (stranded-event recovery is fragile per code comments).
 - Manual event creation from arbitrary footage.
