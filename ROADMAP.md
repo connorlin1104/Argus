@@ -10,9 +10,12 @@ and Tier 2 behavior classification. Remaining untested paths all need
 the Tesla drive on hand: behavior backfill scan, its detached-drive
 alert, idempotent re-run, and the detached-drive export warning.
 
-In progress for 1.3 (Nov 29, built, needs on-device testing): trajectory
-overlay, local notifications, weekly digest. Re-ID spike written up.
-Next up after that: redesigned import walkthrough.
+1.3 (Nov 30): built, needs on-device testing. Includes the trajectory
+overlay, local notifications (analysis finished, watchlist match, high
+activity), the weekly digest, plate re-ID ("Seen Before"), iOS clip
+export, hardened import follow-ups, manual events from clips, and the
+redesigned import scope sheet. Still to do before shipping: record the two
+guide videos and run the device tests.
 
 ## Tier 0 — Bug fixes (shipped in 1.2)
 
@@ -48,13 +51,16 @@ vector CGContext PDF; stills picked from persisted detection markers
    re-classification without a Vision re-scan.
 4. **Person/vehicle re-identification** — spike DONE, see
    `docs/reid-spike.md`. Split decision:
-   - **Vehicles by plate: GO.** "Plate seen on N events this week" from the
-     already-stored, consensus-verified `Event.plateText`. No new Vision work.
+   - **Vehicles by plate: DONE (Nov 30).** "Seen Before" card on the event
+     page lists every other event with the same plate (OCR-folded, from the
+     consensus-verified `Event.plateText`), with a within-a-week count.
+     `PlateSightings`, unit-tested.
    - **People by appearance: conditional.** Run the harness
      (`docs/reid-spike-prototype.swift`) on labeled real crops first; go only
      at AUC >= 0.90 on same-camera different-person pairs. Even then the
      claim stays "similar-looking person (same outfit) returned", never
-     identity across days.
+     identity across days. Still BLOCKED on Connor labeling real crops;
+     not built.
 
 ## Tier 3 — Proactivity & reach
 
@@ -64,27 +70,46 @@ vector CGContext PDF; stills picked from persisted detection markers
    video decode fails in the background, so "lock the phone and get pinged
    when analysis is done" only works on macOS today; iOS 26
    `BGContinuedProcessingTask` is worth a device test but reportedly pauses
-   while locked. Weekly digest: IN PROGRESS. Still to pick: watchlist-match
-   and high-score-event notifications.
-6. **iOS gap closing** — multi-cam grid playback and clip export parity
-   (both currently macOS-only).
+   while locked. Weekly digest: DONE (Nov 29). Opt-in under Settings → Notifications,
+   with a chosen day and time, a "Your Week" sheet (on-device AI recap,
+   counts, watchlist hits, standout events), and a View This Week button.
+   Watchlist-match and high-activity alerts: DONE (Nov 30). At most one
+   banner per kind per import pass (`ImportAlerts`), posted when the
+   follow-up analysis finishes; tapping opens the newest event. Each kind
+   has its own toggle under Settings → Notifications.
+6. **iOS gap closing** — DONE (Nov 30). The multi-cam grid already played
+   on iPhone; clip export now works there too (share button in the
+   transport bar renders the ±5 s clip and opens the share sheet, including
+   Save Video to Photos).
 
 ## Tier 4 — Smaller wins (slot in anywhere)
 
 - ~~Natural-language search over AI summaries~~ — DONE, shipped early as
   part of 1.2 (two-stage on-device FoundationModels pipeline, now
   behavior-aware).
-- **Redesigned import walkthrough** — NEXT. Replace the one big text-heavy
-  popup (`ImportInstructionsSheet`, six text steps) with a step-by-step
-  visual guide; testers still stumble on the Files-app dance. Each step
-  gets a short looping video/GIF showing exactly where to tap (find the
-  drive, open TeslaCam, the no-Open-button fallback). Connor has a specific
-  design in mind — get it from him before building. SwiftUI has no native
-  GIF playback, so loops likely ship as small video assets.
+- **Redesigned import walkthrough** — PARTLY DONE (Nov 29).
+  - Import scope sheet: DONE. It has four choice tiles (Last week / Last
+    month / Everything / Pick dates) with sizes, and one Import button, so a
+    stray tap never starts an import.
+  - Video slot: DONE. `GuideVideoView` plays a muted, looping clip from the
+    bundle; drop the file into Argus/ and it plays with no code change.
+  - TODO: record `import-scope.mp4` (5–10 s, about 16:9, no audio track).
+  - TODO: record a help-sheet video and add
+    `GuideVideoView(resource: "import-help")` to the top of
+    `ImportInstructionsSheet`. Its text stays as is, per Connor.
 - ~~Detected-path trajectory overlay on video playback~~ — DONE (Nov 29):
   fading red path + feet ring per person on each camera tile, P / walking-
   figure toggle. Built from stored `DetectionMarker` positions; legacy
   events need Settings → Analyze Behaviors first.
-- Harden `ImportFollowUpScheduler` / `IncompleteEventDetector`
-  (stranded-event recovery is fragile per code comments).
-- Manual event creation from arbitrary footage.
+- ~~Harden `ImportFollowUpScheduler` / `IncompleteEventDetector`~~ — DONE
+  (Nov 30). Drains are serialized, so two can no longer race the
+  single-flight analyzer and reveal events that were never scanned. Events
+  deleted mid-queue are skipped instead of trapping. At launch, stranded
+  events with reachable footage get their lost scan + summary re-queued,
+  once per event, so a crashing clip can't crash-loop.
+- ~~Manual event creation from arbitrary footage~~ — DONE (Nov 30). Import
+  menu → New Event from Clips… takes any videos (RecentClips, loose clips,
+  non-Tesla files) and makes one event per continuous stretch
+  (`ManualEventBuilder`). Location comes from the nearest imported event,
+  then the event goes through the normal scan + summary pipeline. Videos
+  tab "Transfer to Events" now gets the same zone, trip, scan and summary.
