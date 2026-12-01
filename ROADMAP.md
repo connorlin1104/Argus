@@ -105,11 +105,12 @@ vector CGContext PDF; stills picked from persisted detection markers
 - ~~Harden `ImportFollowUpScheduler` / `IncompleteEventDetector`~~ — DONE
   (Nov 30). Drains are serialized, so two can no longer race the
   single-flight analyzer and reveal events that were never scanned. Events
-  deleted mid-queue are skipped instead of trapping. At launch, stranded
-  events with reachable footage get their lost scan + summary re-queued,
-  once per event, so a crashing clip can't crash-loop.
+  deleted mid-queue are skipped instead of trapping. At launch (and after
+  each import), any event with unscanned clips Argus can reach is resumed,
+  up to 3 automatic tries per event; the count resets when a pass scans
+  every clip, so a crashing clip can't crash-loop.
 - ~~Manual event creation from arbitrary footage~~ — DONE (Nov 30). Import
-  menu → Import Videos… (Files) or Import from Photos… takes any videos
+  menu → Select Files… (Files) or Import from Photos… takes any videos
   (RecentClips, loose clips, phone videos) and makes one event per
   continuous stretch (`ManualEventBuilder`). Phone videos use their
   embedded date + GPS and play as one unlabeled video (no camera grid);

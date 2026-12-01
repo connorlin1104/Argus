@@ -25,12 +25,12 @@ import CoreTransferable
 enum ImportPickerMode {
     /// Standard path: pick a TeslaCam / SavedClips / SentryClips folder.
     case folder
-    /// Multi-file fallback for iOS storage providers whose folder picker
-    /// won't surface an "Open" affordance.
+    /// "Select Files…": individual files. Clips picked with their
+    /// event.json become Tesla events; loose videos (RecentClips, phone
+    /// videos) become plain video events via ManualEventBuilder. Also the
+    /// fallback for iOS storage providers whose folder picker won't
+    /// surface an "Open" affordance.
     case files
-    /// "Import Videos…": any videos, no event.json needed
-    /// (RecentClips, loose clips, phone videos). See ManualEventBuilder.
-    case manual
 }
 
 /// Result of one import pass: counts shown in the import log.
@@ -183,23 +183,6 @@ enum EventsImportRunner {
         }
     }
 
-    /// Picked videos without event.json become manual events.
-    @MainActor
-    static func handleManual(result: Result<[URL], Error>, modelContext: ModelContext) {
-        guard case .success(let urls) = result, !urls.isEmpty else { return }
-        launch {
-            ImportFollowUpScheduler.shared.importWillStart()
-            ImportFeedback.shared.begin()
-            let accessed: [URL] = urls.filter { $0.startAccessingSecurityScopedResource() }
-            defer { accessed.forEach { $0.stopAccessingSecurityScopedResource() } }
-            // TEXT: Files videos play from where they were picked.
-            await importManualFiles(
-                urls: urls, modelContext: modelContext,
-                note: "Leave the files where they are — Argus plays them from there.",
-                emptyMessage: "Couldn't make an event from those files. Pick one or more video clips (.mp4 or .mov).")
-        }
-    }
-
     /// Videos picked from the Photos library. They have no lasting file URL,
     /// so each is copied into the app's ClipStore first and plays from there.
     @MainActor
@@ -221,10 +204,11 @@ enum EventsImportRunner {
                 }
             }
             ImportFeedback.shared.progress(processed: urls.count, total: items.count)
-            await importManualFiles(
-                urls: urls, modelContext: modelContext,
-                note: nil,
-                emptyMessage: "Couldn't load those videos from Photos. Check there's enough free space and try again.")
+            let session = ImportSession(modelContext: modelContext)
+            await addVideoEvents(urls: urls, session: session, modelContext: modelContext)
+            session.finish(cancelled: Task.isCancelled, modelContext: modelContext,
+                           emptyMessage: "Couldn't load those videos from Photos. Check there's enough free space and try again.",
+                           successMessage: videoSuccessMessage(session.tally, note: nil))
             // Copies that didn't become a clip (already imported, unreadable)
             // would otherwise sit in app storage unseen until next launch.
             for url in urls {
@@ -238,12 +222,11 @@ enum EventsImportRunner {
         }
     }
 
-    /// Shared tail of the Files and Photos video imports: group into events,
-    /// fill in location, save, and queue the scan + summary.
+    /// Turn plain videos (no event.json) into events and persist them into
+    /// the given session: group into stretches, fill in location.
     @MainActor
-    private static func importManualFiles(urls: [URL], modelContext: ModelContext,
-                                          note: String?, emptyMessage: String) async {
-        let session = ImportSession(modelContext: modelContext)
+    private static func addVideoEvents(urls: [URL], session: ImportSession,
+                                       modelContext: ModelContext) async {
         for (event, videos) in await ManualEventBuilder.build(files: urls) {
             if event.estLatitude.isEmpty {
                 // No GPS in the file (Tesla clips never have it): borrow it
@@ -255,12 +238,13 @@ enum EventsImportRunner {
             }
             session.persist(event: event, videos: videos)
         }
-        let tally = session.tally
-        // TEXT: success banner for video imports (no drive involved).
-        var success = "Imported \(tally.insertedVideos) video\(tally.insertedVideos == 1 ? "" : "s") as \(tally.insertedEvents) event\(tally.insertedEvents == 1 ? "" : "s"). Each one appears once it's analyzed."
-        if let note { success += " " + note }
-        session.finish(cancelled: Task.isCancelled, modelContext: modelContext,
-                       emptyMessage: emptyMessage, successMessage: success)
+    }
+
+    /// TEXT: success banner for video imports (no drive involved).
+    private static func videoSuccessMessage(_ tally: ImportTally, note: String?) -> String {
+        var text = "Imported \(tally.insertedVideos) video\(tally.insertedVideos == 1 ? "" : "s") as \(tally.insertedEvents) event\(tally.insertedEvents == 1 ? "" : "s"). Each one appears once it's analyzed."
+        if let note { text += " " + note }
+        return text
     }
 
     @MainActor
@@ -300,7 +284,25 @@ enum EventsImportRunner {
         await importEventsFromFiles(urls: urls) { event, videos in
             session.persist(event: event, videos: videos)
         }
-        session.finish(cancelled: Task.isCancelled, modelContext: modelContext)
+        // Videos picked without an event.json beside them (RecentClips,
+        // phone videos) become plain video events in the same pass.
+        let eventFolders = Set(urls.filter { $0.lastPathComponent == "event.json" }
+            .map { $0.deletingLastPathComponent() })
+        let looseVideos = urls.filter {
+            !eventFolders.contains($0.deletingLastPathComponent())
+                && ["mp4", "mov", "m4v"].contains($0.pathExtension.lowercased())
+        }
+        if !looseVideos.isEmpty && !Task.isCancelled {
+            await addVideoEvents(urls: looseVideos, session: session, modelContext: modelContext)
+        }
+        // Only loose videos: no drive involved, so skip the drive banner.
+        let videosOnly = eventFolders.isEmpty && !looseVideos.isEmpty
+        session.finish(
+            cancelled: Task.isCancelled, modelContext: modelContext,
+            emptyMessage: "No videos or Tesla events found in those files. Pick video clips, or a Tesla event's clips together with its event.json.",
+            successMessage: videosOnly
+                ? videoSuccessMessage(session.tally, note: "Leave the files where they are — Argus plays them from there.")
+                : nil)
     }
 
     /// Remember (or refresh) the root-folder bookmark for this import so
@@ -446,10 +448,10 @@ final class ImportSession {
                                      emptyMessage: emptyMessage,
                                      successMessage: successMessage)
 
-        // Clips this import brought in may cover events that were incomplete
-        // before — retry those in the same pass.
+        // Clips this import brought in may cover events that were imported
+        // earlier — scan those in the same pass.
         if !freshVideos.isEmpty {
-            ImportFollowUpScheduler.shared.retryIncompleteEvents(modelContext: modelContext)
+            ImportFollowUpScheduler.shared.resumeUnfinishedAnalysis(modelContext: modelContext)
         }
         // Autonomous follow-ups (AI summaries + Vision clip scans) are queued
         // rather than started here: the scheduler waits until every in-flight

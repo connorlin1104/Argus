@@ -311,7 +311,6 @@ private struct EventsListRoot: View {
                         switch importPickerMode {
                         case .folder: [.folder]
                         case .files: [.movie, .json]
-                        case .manual: [.movie]
                         }
                     }(),
                     allowsMultipleSelection: importPickerMode != .folder
@@ -327,8 +326,6 @@ private struct EventsListRoot: View {
                         }
                     case .files:
                         EventsImportRunner.handleFiles(result: result, modelContext: modelContext)
-                    case .manual:
-                        EventsImportRunner.handleManual(result: result, modelContext: modelContext)
                     }
                 }
                 // Original files (.current), not transcoded copies: keeps

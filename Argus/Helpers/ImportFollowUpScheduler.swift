@@ -41,9 +41,14 @@ final class ImportFollowUpScheduler {
     /// scanned. Batches queued meanwhile run when the current drain ends.
     private var isDraining = false
 
-    /// UserDefaults key: event keys already retried by the launch rescue, so
-    /// an event whose analysis crashes the app is retried once, not forever.
-    static let rescuedEventKeysKey = "strandedRescueRetriedEventKeys"
+    /// UserDefaults key: automatic analysis attempts per event key. An
+    /// event whose scan keeps dying (a clip that crashes the app) stops
+    /// being retried after `maxAutoAttempts`; a finished pass clears its
+    /// count. Replaces the old once-ever guard, which treated every
+    /// force-quit as a crash and then revealed unscanned events as done.
+    static let attemptCountsKey = "analysisAutoAttemptCounts"
+    /// TUNING: automatic tries per event before Argus stops retrying it.
+    static let maxAutoAttempts = 3
 
     /// Call when an import begins. Pauses any scheduled (not yet started)
     /// drain so the follow-up work never overlaps a running import.
@@ -192,6 +197,10 @@ final class ImportFollowUpScheduler {
             chunk.event.analysisIncomplete = scanFailed || (chunk.videos.isEmpty
                 && !storeHasClips(for: chunk.event, modelContext: modelContext))
             chunk.event.isPendingAnalysis = false
+            // Reset the retry budget only when every clip scanned — an
+            // event with one corrupt clip would otherwise reset and retry
+            // on every launch forever.
+            if scannedCount == chunk.videos.count { Self.clearAttempts(for: chunk.event) }
             do { try modelContext.save() } catch {
                 print("modelContext.save failed: \(error)")
             }
@@ -223,7 +232,8 @@ final class ImportFollowUpScheduler {
 
     /// Reveal events left hidden by a previous session (app quit or crashed
     /// mid-scan — the pending queues are in-memory, so their follow-ups are
-    /// gone for good). Called once at launch, before any import can queue.
+    /// gone). Called once at launch, before any import can queue; follow
+    /// with resumeUnfinishedAnalysis to re-queue their scans.
     func releaseStrandedEvents(modelContext: ModelContext) {
         guard activeImports == 0, pendingEvents.isEmpty else { return }
         let descriptor = FetchDescriptor<Event>(
@@ -231,88 +241,91 @@ final class ImportFollowUpScheduler {
         )
         guard let stranded = try? modelContext.fetch(descriptor), !stranded.isEmpty else { return }
         let windows = IncompleteEventDetector.clipWindows(modelContext: modelContext)
-        var retried = UserDefaults.standard.stringArray(forKey: Self.rescuedEventKeysKey) ?? []
-        var retryEvents: [Event] = []
         for event in stranded {
+            // Revealed right away, not re-hidden: the resumed pass fills in
+            // markers and the summary in place. Only events with no footage
+            // at all get the Incomplete chip — on playable footage it reads
+            // as data loss (tester feedback 2026-09-20).
             event.isPendingAnalysis = false
-            // Flag rather than hide — these are exactly the half-imported
-            // events testers hit after killing the app mid-import. But only
-            // events with no footage covering their timestamp get the chip:
-            // a stranded event whose clips all copied is merely missing its
-            // summary, and an Incomplete chip on playable footage reads as
-            // data loss (tester feedback 2026-09-20).
-            let hasFootage = IncompleteEventDetector.hasAssociatedVideo(
+            event.analysisIncomplete = !IncompleteEventDetector.hasAssociatedVideo(
                 timestamp: event.timestamp, windows: windows)
-            event.analysisIncomplete = !hasFootage
-            // Events with footage get their lost scan + summary re-queued,
-            // once. Revealed right away (not re-hidden): the drain fills in
-            // markers and the summary in place. The once-only guard stops a
-            // clip that crashes the app from crash-looping every launch.
-            // Skipped (and not counted as tried) while the footage is
-            // unreachable: summarizing an unscanned event would claim
-            // "no activity", so wait for a launch with the drive attached.
-            let key = EventsImportRunner.eventKey(event)
-            if hasFootage && !retried.contains(key),
-               clips(for: [event], modelContext: modelContext)
-                   .contains(where: { BookmarkResolver.resolveURL(for: $0) != nil }) {
-                retried.append(key)
-                retryEvents.append(event)
-            }
         }
         do { try modelContext.save() } catch {
             print("modelContext.save failed: \(error)")
         }
-        guard !retryEvents.isEmpty else { return }
-        // TUNING: cap the remembered keys (newest kept) so the defaults
-        // entry can't grow without bound on a long-lived library.
-        UserDefaults.standard.set(Array(retried.suffix(500)), forKey: Self.rescuedEventKeysKey)
-        enqueue(events: retryEvents,
-                videos: clips(for: retryEvents, modelContext: modelContext),
-                modelContext: modelContext)
     }
 
-    /// UserDefaults key: incomplete events already retried automatically
-    /// with the same footage, so a file that never decodes isn't rescanned
-    /// on every launch.
-    /// v2: retries made before iCloud downloads were supported failed on
-    /// offloaded clips, so those events deserve one more try.
-    static let incompleteRetryKeysKey = "incompleteAutoRetriedEventKeys.v2"
-
-    /// Automatic stand-in for the old Settings "Re-run Analysis" button:
-    /// re-queue incomplete events whose footage can be opened right now
-    /// (drive plugged back in, or clips imported since). Each event is
-    /// retried once per launch-with-footage, keyed by event + clip count so
-    /// newly imported clips earn it another try. Call at launch (after the
-    /// stranded rescue) and after each import.
-    func retryIncompleteEvents(modelContext: ModelContext) {
-        let incomplete = IncompleteEventDetector.incompleteEvents(modelContext: modelContext)
-        guard !incomplete.isEmpty else { return }
-        var tried = UserDefaults.standard.stringArray(forKey: Self.incompleteRetryKeysKey) ?? []
-        var retry: [Event] = []
-        for event in incomplete {
-            let clips = clips(for: [event], modelContext: modelContext)
-            let reachable = clips.filter { clip in
-                guard let url = BookmarkResolver.resolveURL(for: clip) else { return false }
-                let didAccess = url.startAccessingSecurityScopedResource()
-                defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
-                // Offloaded iCloud files aren't readable yet but can be
-                // downloaded, so they count as reachable.
-                return FileManager.default.isReadableFile(atPath: url.path)
-                    || UbiquitousFile.isInICloud(url)
+    /// Re-queue every event that still has unscanned clips Argus can open
+    /// now: a session killed mid-analysis, a scan that failed (offline
+    /// iCloud, drive unplugged), or footage imported after the event. One
+    /// rule covers the old launch rescue and the Settings re-run button.
+    /// Only the unscanned clips are queued, so a resumed event picks up
+    /// where it stopped. Call at launch (after releaseStrandedEvents) and
+    /// after each import.
+    func resumeUnfinishedAnalysis(modelContext: ModelContext) {
+        // `== ""` rather than .isEmpty — SwiftData mistranslates .isEmpty on
+        // stored strings. A scanned clip always has markers ("[]" if empty).
+        let unscanned = (try? modelContext.fetch(FetchDescriptor<VideoRecording>(
+            predicate: #Predicate<VideoRecording> { $0.markersJSON == "" }
+        ))) ?? []
+        guard !unscanned.isEmpty else { return }
+        let events = ((try? modelContext.fetch(FetchDescriptor<Event>())) ?? [])
+            .filter { !$0.isPendingAnalysis }
+        var attempts = Self.attemptCounts()
+        var retryEvents: [Event] = []
+        var retryVideos: [VideoRecording] = []
+        var reachability: [PersistentIdentifier: Bool] = [:]
+        for event in events {
+            let key = EventsImportRunner.eventKey(event)
+            guard attempts[key, default: 0] < Self.maxAutoAttempts else { continue }
+            let t = event.timestamp
+            let clips = unscanned.filter {
+                EventClipMatcher.covers(start: $0.startTime, end: $0.endTime, timestamp: t)
             }
+            let reachable = clips.filter { clip in
+                if let known = reachability[clip.persistentModelID] { return known }
+                let ok = Self.isReachable(clip)
+                reachability[clip.persistentModelID] = ok
+                return ok
+            }
+            // Unreachable footage isn't counted as a try: wait for a launch
+            // with the drive attached instead of burning attempts.
             guard !reachable.isEmpty else { continue }
-            let key = EventsImportRunner.eventKey(event) + "|\(clips.count)"
-            guard !tried.contains(key) else { continue }
-            tried.append(key)
-            // Left visible: the pass fills markers + summary in place and
-            // clears the Incomplete chip when it succeeds.
-            retry.append(event)
+            attempts[key, default: 0] += 1
+            retryEvents.append(event)
+            retryVideos.append(contentsOf: reachable)
         }
-        guard !retry.isEmpty else { return }
-        // TUNING: cap the remembered keys so the entry can't grow unbounded.
-        UserDefaults.standard.set(Array(tried.suffix(500)), forKey: Self.incompleteRetryKeysKey)
-        enqueue(events: retry, videos: clips(for: retry, modelContext: modelContext),
-                modelContext: modelContext)
+        guard !retryEvents.isEmpty else { return }
+        Self.saveAttempts(attempts)
+        enqueue(events: retryEvents, videos: retryVideos, modelContext: modelContext)
+    }
+
+    /// Whether a clip's file can be opened now. Offloaded iCloud files
+    /// aren't readable yet but can be downloaded, so they count.
+    private static func isReachable(_ clip: VideoRecording) -> Bool {
+        guard let url = BookmarkResolver.resolveURL(for: clip) else { return false }
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+        return FileManager.default.isReadableFile(atPath: url.path)
+            || UbiquitousFile.isInICloud(url)
+    }
+
+    private static func attemptCounts() -> [String: Int] {
+        UserDefaults.standard.dictionary(forKey: attemptCountsKey) as? [String: Int] ?? [:]
+    }
+
+    private static func saveAttempts(_ counts: [String: Int]) {
+        // TUNING: cap remembered entries so the defaults entry stays small.
+        let trimmed = counts.count > 500
+            ? Dictionary(uniqueKeysWithValues: counts.sorted { $0.value > $1.value }.prefix(500).map { ($0.key, $0.value) })
+            : counts
+        UserDefaults.standard.set(trimmed, forKey: attemptCountsKey)
+    }
+
+    private static func clearAttempts(for event: Event) {
+        var counts = attemptCounts()
+        guard counts.removeValue(forKey: EventsImportRunner.eventKey(event)) != nil else { return }
+        saveAttempts(counts)
     }
 
     /// Automatic stand-in for the old "Generate Summaries for All Events"

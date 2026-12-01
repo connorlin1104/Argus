@@ -141,18 +141,7 @@ struct EventsImportToolbar: ToolbarContent {
         ToolbarItem {
             #if os(iOS)
             Menu {
-                Button {
-                    present(.folder)
-                } label: {
-                    Label("Import Folder…", systemImage: "folder")
-                }
-                Button {
-                    present(.files)
-                } label: {
-                    Label("Select Files…", systemImage: "doc.on.doc")
-                }
-                Divider()
-                videoButtons
+                importChoices
                 if let showHelp {
                     Divider()
                     Button {
@@ -166,15 +155,9 @@ struct EventsImportToolbar: ToolbarContent {
             }
             #else
             // Click imports a folder (the common case); the arrow opens the
-            // menu with the manual-event option.
+            // menu with the other choices.
             Menu {
-                Button {
-                    present(.folder)
-                } label: {
-                    Label("Import Folder…", systemImage: "folder")
-                }
-                Divider()
-                videoButtons
+                importChoices
             } label: {
                 // Title + icon — the bare glyph alone is ambiguous next to
                 // the selection-mode keep/export icons.
@@ -187,21 +170,47 @@ struct EventsImportToolbar: ToolbarContent {
         }
     }
 
-    /// BUTTONS: make events from any videos (no event.json needed) — from
-    /// Files, or straight from the Photos library.
+    /// BUTTONS: the three ways in. Import Folder leads and says it's the
+    /// one to use: bulk, and it reads each event's event.json (time, place,
+    /// trigger). The subtitles keep people from treating Select Files as
+    /// "import my videos" and losing that metadata.
     @ViewBuilder
-    private var videoButtons: some View {
+    private var importChoices: some View {
         Button {
-            present(.manual)
+            present(.folder)
         } label: {
-            Label("Import Videos…", systemImage: "film.stack")
+            choiceLabel("Import Folder…", subtitle: "Recommended for TeslaCam footage",
+                        icon: "folder")
+        }
+        Button {
+            present(.files)
+        } label: {
+            choiceLabel("Select Files…", subtitle: "Individual clips or other videos",
+                        icon: "doc.on.doc")
         }
         if let presentPhotos {
             Button {
                 presentPhotos()
             } label: {
-                Label("Import from Photos…", systemImage: "photo.on.rectangle")
+                choiceLabel("Import from Photos…", subtitle: "Videos in your photo library",
+                            icon: "photo.on.rectangle")
             }
         }
+    }
+
+    /// TEXT: menu item with a second line (iOS menus show it under the
+    /// title; macOS menus keep just the title).
+    @ViewBuilder
+    private func choiceLabel(_ title: String, subtitle: String, icon: String) -> some View {
+        #if os(iOS)
+        Label {
+            Text(title)
+            Text(subtitle)
+        } icon: {
+            Image(systemName: icon)
+        }
+        #else
+        Label(title, systemImage: icon)
+        #endif
     }
 }
