@@ -5,9 +5,8 @@ Work top to bottom. Steps 1–2 need the Tesla drive connected (or clips otherwi
 ## 1. Backfill the library
 
 - [ ] Connect the Tesla drive and launch Argus
-- [ ] Go to **Settings**, find the **Analyze Behaviors in Event Clips** button (below Scan Event Clips for Plates)
-- [ ] Tap it — the button should show a progress spinner while it runs
-- [ ] Wait for it to finish (it re-runs the Vision scan on event clips, so expect minutes for a big library, similar to the original import analysis)
+- [ ] Analysis starts on its own at launch (no Settings button any more): watch the "Analyzing videos…" banner on the Events tab
+- [ ] Wait for it to finish (expect minutes for a big library, similar to the original import analysis)
 - [ ] When done, note whether any alert appeared and what it said
 
 **Pass:** scan completes without errors. If an alert reports skipped clips while the drive IS connected, that's a bug — tell me the message.

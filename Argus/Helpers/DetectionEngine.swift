@@ -90,6 +90,12 @@ enum DetectionEngine {
         // they piled up for the whole clip (gigabytes), which iOS answered
         // by killing the app a few clips into a batch scan.
         while true {
+            // Cancel button: stop decoding now. Reported as interrupted so
+            // the partial result is never saved as a finished scan.
+            if Task.isCancelled {
+                reader.cancelReading()
+                return ClipScanResult(detections: [], humanContext: [], decodeInterrupted: true)
+            }
             let finished = autoreleasepool { () -> Bool in
                 guard let sample = output.copyNextSampleBuffer() else { return true }
                 // TUNING: change "% 5" to scan more or fewer frames.

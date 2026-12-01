@@ -39,6 +39,12 @@ class VideoAnalyzer {
     /// When the current batch started — drives the elapsed clock in the
     /// analyzing banner. Nil between batches.
     var batchStartedAt: Date? = nil
+    /// Set by the banner's Cancel button; the scan and the scheduler's
+    /// event loop both stop at the next opportunity. Reset by beginBatch.
+    var cancelRequested: Bool = false
+    /// The running clip scan, so Cancel can stop in-flight decodes
+    /// immediately instead of waiting for each clip to finish.
+    var activeScan: Task<Int, Never>? = nil
 
     // === TUNING KNOBS ===
     /// Distance (m) at which a human is considered "too close" and gets flagged.
@@ -178,6 +184,7 @@ class VideoAnalyzer {
         completedVideos = 0
         progress = 0
         isAnalyzing = true
+        cancelRequested = false
         batchStartedAt = Date()
         currentTaskLabel = "Starting analysis…"
         // Auto-lock mid-batch kills the in-flight decode sessions (the
@@ -200,6 +207,16 @@ class VideoAnalyzer {
     /// chip still reaches 100%.
     func skipTicks(_ count: Int, label: String) {
         for _ in 0..<max(0, count) { tickBatch(label: label) }
+    }
+
+    /// BUTTON: analyzing-banner Cancel. Clips already scanned keep their
+    /// results; Argus won't restart the scan on its own until the user
+    /// taps Resume or imports something (see ImportFollowUpScheduler).
+    func requestCancel() {
+        guard isAnalyzing else { return }
+        cancelRequested = true
+        activeScan?.cancel()
+        ImportFollowUpScheduler.shared.userPausedAnalysis()
     }
 
     func endBatch() {

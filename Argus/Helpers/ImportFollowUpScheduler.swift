@@ -50,9 +50,28 @@ final class ImportFollowUpScheduler {
     /// TUNING: automatic tries per event before Argus stops retrying it.
     static let maxAutoAttempts = 3
 
+    /// UserDefaults key: the user cancelled analysis from the banner.
+    /// Launches then leave unscanned events alone (they used to restart the
+    /// scan every time the app opened) until the user taps Resume or
+    /// imports something new.
+    static let pausedKey = "analysisPausedByUser"
+
+    static var isPausedByUser: Bool {
+        UserDefaults.standard.bool(forKey: pausedKey)
+    }
+
+    /// Called by VideoAnalyzer.requestCancel. The running drain notices
+    /// `cancelRequested` and wraps up on its own.
+    func userPausedAnalysis() {
+        UserDefaults.standard.set(true, forKey: Self.pausedKey)
+    }
+
     /// Call when an import begins. Pauses any scheduled (not yet started)
     /// drain so the follow-up work never overlaps a running import.
     func importWillStart() {
+        // A new import (or a manual event) is the user asking for analysis
+        // again, so it lifts a pause from the banner's Cancel.
+        UserDefaults.standard.set(false, forKey: Self.pausedKey)
         activeImports += 1
         drainTask?.cancel()
         drainTask = nil
@@ -146,7 +165,11 @@ final class ImportFollowUpScheduler {
         let watchlistEntries = (try? modelContext.fetch(FetchDescriptor<Watchlist>())) ?? []
         VideoAnalyzer.shared.beginBatch(total: matchedCount)
         var alertSnapshots: [ImportAlerts.Snapshot] = []
-        for chunk in chunks {
+        for (index, chunk) in chunks.enumerated() {
+            if VideoAnalyzer.shared.cancelRequested {
+                abandon(chunks[index...].map(\.event), modelContext: modelContext)
+                break
+            }
             // The user can delete an event (or its clips) while earlier
             // chunks scan; skip it instead of trapping on a dead model.
             if chunk.event.isDeleted || chunk.event.modelContext == nil {
@@ -168,6 +191,12 @@ final class ImportFollowUpScheduler {
                     // pipelines while the user may also be playing clips.
                     maxConcurrent: priorityConcurrency
                 )
+            }
+            // Cancelled mid-event: its partial scan isn't a finished pass,
+            // so don't summarize it or mark it complete.
+            if VideoAnalyzer.shared.cancelRequested {
+                abandon(chunks[index...].map(\.event), modelContext: modelContext)
+                break
             }
             // Every clip unreachable or undecodable: nothing was analyzed,
             // so a summary would wrongly claim "no activity". This was the
@@ -230,6 +259,27 @@ final class ImportFollowUpScheduler {
         VideoAnalyzer.shared.endBatch()
     }
 
+    /// Wrap up events a Cancel left unfinished: reveal any still hidden
+    /// (fresh imports wait for their scan) and give back the automatic try
+    /// they were charged, since a cancel isn't a crash.
+    private func abandon(_ events: [Event], modelContext: ModelContext) {
+        var counts = Self.attemptCounts()
+        for event in events where !event.isDeleted && event.modelContext != nil {
+            if event.isPendingAnalysis {
+                event.isPendingAnalysis = false
+                event.analysisIncomplete = !storeHasClips(for: event, modelContext: modelContext)
+            }
+            let key = EventsImportRunner.eventKey(event)
+            if let n = counts[key] {
+                counts[key] = n > 1 ? n - 1 : nil
+            }
+        }
+        Self.saveAttempts(counts)
+        do { try modelContext.save() } catch {
+            print("modelContext.save failed: \(error)")
+        }
+    }
+
     /// Reveal events left hidden by a previous session (app quit or crashed
     /// mid-scan — the pending queues are in-memory, so their follow-ups are
     /// gone). Called once at launch, before any import can queue; follow
@@ -262,13 +312,23 @@ final class ImportFollowUpScheduler {
     /// Only the unscanned clips are queued, so a resumed event picks up
     /// where it stopped. Call at launch (after releaseStrandedEvents) and
     /// after each import.
-    func resumeUnfinishedAnalysis(modelContext: ModelContext) {
+    /// - Parameter userInitiated: the banner's Resume button. Lifts the
+    ///   pause and ignores the automatic-try limit (that limit only exists
+    ///   to stop a crashing clip from looping on every launch).
+    /// - Returns: whether anything was queued.
+    @discardableResult
+    func resumeUnfinishedAnalysis(modelContext: ModelContext, userInitiated: Bool = false) -> Bool {
+        if userInitiated {
+            UserDefaults.standard.set(false, forKey: Self.pausedKey)
+        } else if Self.isPausedByUser {
+            return false
+        }
         // `== ""` rather than .isEmpty — SwiftData mistranslates .isEmpty on
         // stored strings. A scanned clip always has markers ("[]" if empty).
         let unscanned = (try? modelContext.fetch(FetchDescriptor<VideoRecording>(
             predicate: #Predicate<VideoRecording> { $0.markersJSON == "" }
         ))) ?? []
-        guard !unscanned.isEmpty else { return }
+        guard !unscanned.isEmpty else { return false }
         let events = ((try? modelContext.fetch(FetchDescriptor<Event>())) ?? [])
             .filter { !$0.isPendingAnalysis }
         var attempts = Self.attemptCounts()
@@ -277,7 +337,7 @@ final class ImportFollowUpScheduler {
         var reachability: [PersistentIdentifier: Bool] = [:]
         for event in events {
             let key = EventsImportRunner.eventKey(event)
-            guard attempts[key, default: 0] < Self.maxAutoAttempts else { continue }
+            guard userInitiated || attempts[key, default: 0] < Self.maxAutoAttempts else { continue }
             let t = event.timestamp
             let clips = unscanned.filter {
                 EventClipMatcher.covers(start: $0.startTime, end: $0.endTime, timestamp: t)
@@ -295,9 +355,10 @@ final class ImportFollowUpScheduler {
             retryEvents.append(event)
             retryVideos.append(contentsOf: reachable)
         }
-        guard !retryEvents.isEmpty else { return }
+        guard !retryEvents.isEmpty else { return false }
         Self.saveAttempts(attempts)
         enqueue(events: retryEvents, videos: retryVideos, modelContext: modelContext)
+        return true
     }
 
     /// Whether a clip's file can be opened now. Offloaded iCloud files
@@ -326,6 +387,26 @@ final class ImportFollowUpScheduler {
         var counts = attemptCounts()
         guard counts.removeValue(forKey: EventsImportRunner.eventKey(event)) != nil else { return }
         saveAttempts(counts)
+    }
+
+    /// A plate was added to the watchlist. Stand-in for the old Settings
+    /// "Scan Event Clips for Plates" button: scan event clips that still
+    /// have no plate reads (that pass auto-keeps any new matches per
+    /// event), and keep the footage of already-scanned events that match
+    /// now, before the car's rolling buffer overwrites it. Counts as a user
+    /// request, so it lifts a Cancel pause.
+    func watchlistDidChange(modelContext: ModelContext) {
+        resumeUnfinishedAnalysis(modelContext: modelContext, userInitiated: true)
+        let entries = (try? modelContext.fetch(FetchDescriptor<Watchlist>())) ?? []
+        guard !entries.isEmpty else { return }
+        let matches = ((try? modelContext.fetch(FetchDescriptor<Event>())) ?? [])
+            .filter { !$0.keptOnDevice && !WatchlistMatcher.matches(event: $0, in: entries).isEmpty }
+        guard !matches.isEmpty else { return }
+        Task {
+            for event in matches where !event.isDeleted && !event.keptOnDevice {
+                try? await EventFootageKeeper.keep(event: event, modelContext: modelContext)
+            }
+        }
     }
 
     /// Automatic stand-in for the old "Generate Summaries for All Events"

@@ -84,6 +84,9 @@ private struct EventsListRoot: View {
     /// USB drive in the Files picker is a multi-step dance nobody discovers
     /// on their own. Later taps go straight to the picker.
     @AppStorage("hasSeenImportInstructions") private var hasSeenImportInstructions = false
+    /// Set when the user cancels analysis from the banner (see
+    /// ImportFollowUpScheduler.pausedKey); shows the Resume banner.
+    @AppStorage(ImportFollowUpScheduler.pausedKey) private var analysisPaused = false
     @State private var showImportInstructions = false
     /// Mode the instructions sheet's "Continue to import" resumes with.
     @State private var instructionsContinueMode: ImportPickerMode = .folder
@@ -487,6 +490,13 @@ private struct EventsListRoot: View {
                             .font(.callout.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
+                    // BUTTON: cancel analysis — scanned clips keep their
+                    // results; Argus won't restart it at launch until Resume.
+                    Button("Cancel") {
+                        videoAnalyzer.requestCancel()
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(videoAnalyzer.cancelRequested)
                 }
                 // TEXT: analysis reads clips straight off the drive now that
                 // import doesn't copy them — unplugging mid-scan strands it.
@@ -524,6 +534,30 @@ private struct EventsListRoot: View {
                     importFeedback.message = nil
                 }
             }
+        } else if analysisPaused {
+            // UI: shown after the analyzing banner's Cancel, until the user
+            // resumes or imports something (which lifts the pause).
+            HStack(spacing: 10) {
+                Image(systemName: "pause.circle")
+                    .foregroundStyle(.secondary)
+                // TEXT: paused-analysis banner
+                Text("Analysis paused")
+                    .font(.callout)
+                // BUTTON: resume analysis — picks up the unscanned clips.
+                Button("Resume") {
+                    let queued = ImportFollowUpScheduler.shared
+                        .resumeUnfinishedAnalysis(modelContext: modelContext, userInitiated: true)
+                    if !queued {
+                        // TEXT: resume found nothing it could scan
+                        importFeedback.message = "Nothing left to analyze. Clips on a drive that isn't connected will scan when it's plugged in."
+                    }
+                }
+                .buttonStyle(.borderless)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .liquidGlassCard(cornerRadius: 12)
+            .padding(.bottom, 8)
         }
     }
 

@@ -64,87 +64,102 @@ enum VideoAnalysisRunner {
             ))
         }
 
-        // Sliding window: at most maxConcurrent clips are in Vision at any
-        // moment. Results are applied on the main actor as each clip
-        // finishes, so the model writes stay serialized while detection
-        // overlaps across clips.
-        var interrupted: [ScanItem] = []
-        var scanned = 0
-        await withTaskGroup(of: (item: ScanItem, scan: ClipScanResult).self) { group in
-            var next = 0
-            func addNextScan() {
-                guard next < items.count else { return }
-                let item = items[next]
-                next += 1
-                group.addTask {
-                    let didAccess = item.url.startAccessingSecurityScopedResource()
-                    defer { if didAccess { item.url.stopAccessingSecurityScopedResource() } }
-                    // Offloaded iCloud Drive clips are placeholders: fetch
-                    // the real file first, or the scan "finishes" instantly
-                    // with nothing decoded. A failed download counts as an
-                    // interrupted decode (retried once, then skipped).
-                    // TUNING: how long one clip may take to download.
-                    guard await UbiquitousFile.ensureDownloaded([item.url], timeout: 300) else {
-                        return (item, ClipScanResult(detections: [], humanContext: [],
-                                                     decodeInterrupted: true))
+        // Runs in its own task so the banner's Cancel can stop in-flight
+        // decodes right away (cancellation reaches every child scan).
+        let work = Task { @MainActor () -> Int in
+            // Sliding window: at most maxConcurrent clips are in Vision at any
+            // moment. Results are applied on the main actor as each clip
+            // finishes, so the model writes stay serialized while detection
+            // overlaps across clips.
+            var interrupted: [ScanItem] = []
+            var scanned = 0
+            await withTaskGroup(of: (item: ScanItem, scan: ClipScanResult).self) { group in
+                var next = 0
+                func addNextScan() {
+                    guard next < items.count, !Task.isCancelled else { return }
+                    let item = items[next]
+                    next += 1
+                    group.addTask {
+                        let didAccess = item.url.startAccessingSecurityScopedResource()
+                        defer { if didAccess { item.url.stopAccessingSecurityScopedResource() } }
+                        // Offloaded iCloud Drive clips are placeholders: fetch
+                        // the real file first, or the scan "finishes" instantly
+                        // with nothing decoded. A failed download counts as an
+                        // interrupted decode (retried once, then skipped).
+                        // TUNING: how long one clip may take to download.
+                        guard await UbiquitousFile.ensureDownloaded([item.url], timeout: 300) else {
+                            return (item, ClipScanResult(detections: [], humanContext: [],
+                                                         decodeInterrupted: true))
+                        }
+                        let scan = await DetectionEngine.runDetections(
+                            url: item.url,
+                            vfovDegrees: item.vfovDegrees
+                        )
+                        return (item, scan)
                     }
-                    let scan = await DetectionEngine.runDetections(
-                        url: item.url,
-                        vfovDegrees: item.vfovDegrees
+                }
+                for _ in 0..<max(1, maxConcurrent) { addNextScan() }
+
+                while let result = await group.next() {
+                    addNextScan()
+                    // An interrupted decode (screen lock killed the session) must
+                    // not be persisted — partial detections written as a finished
+                    // scan are indistinguishable from "nothing happened". Queue
+                    // for one retry at batch end; the tick comes then.
+                    if result.scan.decodeInterrupted {
+                        interrupted.append(result.item)
+                        continue
+                    }
+                    let video = videos[result.item.index]
+                    await apply(
+                        scan: result.scan,
+                        to: video,
+                        analyzer: analyzer,
+                        modelContext: modelContext
                     )
-                    return (item, scan)
+                    scanned += 1
+                    analyzer.tickBatch(label: "Done \(video.url.lastPathComponent)")
                 }
             }
-            for _ in 0..<max(1, maxConcurrent) { addNextScan() }
 
-            while let result = await group.next() {
-                addNextScan()
-                // An interrupted decode (screen lock killed the session) must
-                // not be persisted — partial detections written as a finished
-                // scan are indistinguishable from "nothing happened". Queue
-                // for one retry at batch end; the tick comes then.
-                if result.scan.decodeInterrupted {
-                    interrupted.append(result.item)
-                    continue
+            // Retry interrupted clips once, sequentially — by batch end the
+            // device is typically unlocked again and the decode succeeds. A clip
+            // that fails twice ticks as skipped so the batch count stays honest
+            // and the next launch or import resumes it (resumeUnfinishedAnalysis).
+            for item in interrupted {
+                if Task.isCancelled { break }
+                let video = videos[item.index]
+                let didAccess = item.url.startAccessingSecurityScopedResource()
+                defer { if didAccess { item.url.stopAccessingSecurityScopedResource() } }
+                _ = await UbiquitousFile.ensureDownloaded([item.url], timeout: 300)
+                let scan = await DetectionEngine.runDetections(
+                    url: item.url,
+                    vfovDegrees: item.vfovDegrees
+                )
+                if scan.decodeInterrupted {
+                    analyzer.tickBatch(label: "Skipped (decode interrupted) \(video.url.lastPathComponent)")
+                } else {
+                    await apply(
+                        scan: scan,
+                        to: video,
+                        analyzer: analyzer,
+                        modelContext: modelContext
+                    )
+                    scanned += 1
+                    analyzer.tickBatch(label: "Done \(video.url.lastPathComponent)")
                 }
-                let video = videos[result.item.index]
-                await apply(
-                    scan: result.scan,
-                    to: video,
-                    analyzer: analyzer,
-                    modelContext: modelContext
-                )
-                scanned += 1
-                analyzer.tickBatch(label: "Done \(video.url.lastPathComponent)")
             }
+            return scanned
         }
-
-        // Retry interrupted clips once, sequentially — by batch end the
-        // device is typically unlocked again and the decode succeeds. A clip
-        // that fails twice ticks as skipped so the batch count stays honest
-        // and the user knows to rescan (Settings → Scan Event Clips).
-        for item in interrupted {
-            let video = videos[item.index]
-            let didAccess = item.url.startAccessingSecurityScopedResource()
-            defer { if didAccess { item.url.stopAccessingSecurityScopedResource() } }
-            _ = await UbiquitousFile.ensureDownloaded([item.url], timeout: 300)
-            let scan = await DetectionEngine.runDetections(
-                url: item.url,
-                vfovDegrees: item.vfovDegrees
-            )
-            if scan.decodeInterrupted {
-                analyzer.tickBatch(label: "Skipped (decode interrupted) \(video.url.lastPathComponent)")
-            } else {
-                await apply(
-                    scan: scan,
-                    to: video,
-                    analyzer: analyzer,
-                    modelContext: modelContext
-                )
-                scanned += 1
-                analyzer.tickBatch(label: "Done \(video.url.lastPathComponent)")
-            }
+        analyzer.activeScan = work
+        // Cancel tapped between two events' scans (during a summary).
+        if analyzer.cancelRequested { work.cancel() }
+        let scanned = await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
         }
+        analyzer.activeScan = nil
         return scanned
     }
 

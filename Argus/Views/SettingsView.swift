@@ -64,14 +64,6 @@ struct SettingsView: View {
     @State private var pendingCopyBytes: Int64 = 0
     @State private var isSizingCopy: Bool = false
 
-    /// Targeted plate scan: analyzes only the never-scanned clips covering an
-    /// event. A quit or unplug during the post-import pass leaves events
-    /// without plate reads, so watchlist/search match on nothing — and a
-    /// full-library scan is too slow to run on thousands of clips.
-    @State private var isPlateScanning: Bool = false
-    @State private var plateScanNotice: String = ""
-    @State private var showPlateScanNotice: Bool = false
-
     @AppStorage(ArgusApp.iCloudSyncDefaultsKey)
     private var iCloudSyncEnabled: Bool = false
 
@@ -84,7 +76,6 @@ struct SettingsView: View {
                 appearanceSection
                 SettingsGeofenceSection(showPicker: $showPicker)
                 WatchlistSection(showAddSheet: $showAddPlate)
-                analysisSection
                 SettingsNotificationsSection()
                 storageSection
                 deleteSection
@@ -113,6 +104,11 @@ struct SettingsView: View {
                 WatchlistAddSheet { plate, note, colorHex in
                     let entry = Watchlist(plateText: plate, note: note, colorHex: colorHex)
                     modelContext.insert(entry)
+                    try? modelContext.save()
+                    // Replaces the old "Scan Event Clips for Plates" button:
+                    // scan clips that still lack plate reads and keep the
+                    // footage of events that already match the new plate.
+                    ImportFollowUpScheduler.shared.watchlistDidChange(modelContext: modelContext)
                 }
             }
         }
@@ -128,39 +124,6 @@ struct SettingsView: View {
                 }
             }
             .pickerStyle(.segmented)
-        }
-    }
-
-    // MARK: - Analysis
-
-    /// Manual analysis over older footage. Everything else (behaviors,
-    /// incomplete-import retries, summaries) runs on its own.
-    private var analysisSection: some View {
-        Section("Analysis") {
-            // BUTTON: scan event-covering clips that were never analyzed so
-            // plate text lands on events and watchlist/search can match.
-            // Always responds: with nothing to scan, the tap says so.
-            Button {
-                handlePlateScanTap()
-            } label: {
-                if isPlateScanning {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("Scanning event clips…")
-                    }
-                } else {
-                    Label("Scan Event Clips for Plates", systemImage: "text.viewfinder")
-                }
-            }
-            .disabled(isPlateScanning)
-            .alert("Plate Scan", isPresented: $showPlateScanNotice) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(plateScanNotice)
-            }
-            // Behavior scans, incomplete-event re-runs, and summaries all
-            // run automatically now (imports + launch), so they have no
-            // buttons. The plate scan stays: it sweeps older clips.
         }
     }
 
@@ -416,58 +379,6 @@ struct SettingsView: View {
                 clipStorageNotice = "Saved \(savedCount) of \(items.count) clips in the app. \(failed) couldn't be read — plug in the drive they were imported from, make sure there's enough free space, and try again."
             }
             showClipStorageNotice = true
-        }
-    }
-
-    /// Scan only the clips that cover an event and were never analyzed. A
-    /// scanned clip always has non-empty markersJSON (an empty result encodes
-    /// as "[]"), so `== ""` means the analyzer never touched it.
-    private func handlePlateScanTap() {
-        guard !isPlateScanning else { return }
-        guard !VideoAnalyzer.shared.isAnalyzing else {
-            plateScanNotice = "A video scan is already running — its progress shows at the top of the Events tab."
-            showPlateScanNotice = true
-            return
-        }
-        let descriptor = FetchDescriptor<VideoRecording>(
-            // `== ""` rather than .isEmpty — SwiftData mistranslates .isEmpty
-            // on stored strings and the clause silently matches nothing.
-            predicate: #Predicate<VideoRecording> { $0.markersJSON == "" }
-        )
-        let unscanned = (try? modelContext.fetch(descriptor)) ?? []
-        let timestamps = fetchAllEvents().map(\.timestamp)
-        let clips = unscanned.filter { clip in
-            timestamps.contains {
-                EventClipMatcher.covers(start: clip.startTime, end: clip.endTime, timestamp: $0)
-            }
-        }
-        guard !clips.isEmpty else {
-            plateScanNotice = "Every clip covering an event has already been scanned. If a plate still isn't matching, its footage may not show a readable plate."
-            showPlateScanNotice = true
-            return
-        }
-        isPlateScanning = true
-        plateScanNotice = "Scanning \(clips.count) clip\(clips.count == 1 ? "" : "s") for plates and activity. Keep the drive plugged in — progress shows at the top of the Events tab."
-        showPlateScanNotice = true
-        Task {
-            await VideoAnalysisRunner.runAnalysis(
-                videos: clips,
-                analyzer: VideoAnalyzer.shared,
-                modelContext: modelContext
-            )
-            // Fresh plate reads can turn events into watchlist matches — save
-            // their footage while the drive is (probably still) plugged in,
-            // same rule as the post-import pass.
-            let entries = (try? modelContext.fetch(FetchDescriptor<Watchlist>())) ?? []
-            if !entries.isEmpty {
-                for event in fetchAllEvents()
-                where !event.keptOnDevice
-                    && !WatchlistMatcher.matches(event: event, in: entries).isEmpty {
-                    try? await EventFootageKeeper.keep(event: event, modelContext: modelContext)
-                }
-            }
-            isPlateScanning = false
-            refreshCounts()
         }
     }
 
