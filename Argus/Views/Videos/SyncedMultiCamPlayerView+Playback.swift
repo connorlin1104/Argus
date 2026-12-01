@@ -78,11 +78,32 @@ extension SyncedMultiCamPlayerView {
                 }
             if !clips.isEmpty { sources.append((cam: cam, clips: clips)) }
         }
-        guard !sources.isEmpty else { return }
+        guard !sources.isEmpty else {
+            footageNotice = "This footage can't be found. Its files may have moved, or the drive they're on isn't connected."
+            return
+        }
 
         // Anchor = earliest playable clip start across cameras.
         let earliest = sources.map { $0.clips[0].video.startTime }.min() ?? Date()
         anchor = earliest
+
+        // Open every clip's security scope before anything reads it: the
+        // decode probe below used to run before access started. Stored
+        // right away so tearDown releases them even if setup is cancelled.
+        let allURLs = sources.flatMap { $0.clips.map(\.url) }
+        accessedURLs = allURLs.filter { $0.startAccessingSecurityScopedResource() }
+
+        // iCloud Drive clips offloaded to save space are placeholders with no
+        // frames: download them first, or every tile plays black.
+        if allURLs.contains(where: UbiquitousFile.needsDownload) {
+            loadingMessage = "Downloading from iCloud…"
+            let downloaded = await UbiquitousFile.ensureDownloaded(allURLs, timeout: 180)
+            loadingMessage = "Loading footage…"
+            if Task.isCancelled { return }
+            if !downloaded {
+                footageNotice = "Couldn't download this footage from iCloud. Check your connection, then reopen the event."
+            }
+        }
 
         // Decode-verify every clip up front, concurrently: how much of each
         // file actually DECODES. Corrupt Sentry tails (car powered down
@@ -107,16 +128,12 @@ extension SyncedMultiCamPlayerView {
         var newPlayers: [String: AVPlayer] = [:]
         var newErrorObservers: [NSObjectProtocol] = []
         var newURLs: [String: URL] = [:]
-        var newAccessed: [URL] = []
         var newOffsets: [String: Double] = [:]
         var newDurations: [String: Double] = [:]
         var newMarkers: [String: [DetectionMarker]] = [:]
         var maxEnd: Double = 0
 
         for (camKey, clips) in sources {
-            for (_, url) in clips where url.startAccessingSecurityScopedResource() {
-                newAccessed.append(url)
-            }
             let camStart = clips[0].video.startTime
 
             let item: AVPlayerItem
@@ -265,7 +282,6 @@ extension SyncedMultiCamPlayerView {
         players = newPlayers
         playbackErrorObservers = newErrorObservers
         resolvedURLs = newURLs
-        accessedURLs = newAccessed
         offsets = newOffsets
         durations = newDurations
         markersByCamera = newMarkers

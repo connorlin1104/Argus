@@ -274,7 +274,9 @@ final class ImportFollowUpScheduler {
     /// UserDefaults key: incomplete events already retried automatically
     /// with the same footage, so a file that never decodes isn't rescanned
     /// on every launch.
-    static let incompleteRetryKeysKey = "incompleteAutoRetriedEventKeys"
+    /// v2: retries made before iCloud downloads were supported failed on
+    /// offloaded clips, so those events deserve one more try.
+    static let incompleteRetryKeysKey = "incompleteAutoRetriedEventKeys.v2"
 
     /// Automatic stand-in for the old Settings "Re-run Analysis" button:
     /// re-queue incomplete events whose footage can be opened right now
@@ -293,7 +295,10 @@ final class ImportFollowUpScheduler {
                 guard let url = BookmarkResolver.resolveURL(for: clip) else { return false }
                 let didAccess = url.startAccessingSecurityScopedResource()
                 defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+                // Offloaded iCloud files aren't readable yet but can be
+                // downloaded, so they count as reachable.
                 return FileManager.default.isReadableFile(atPath: url.path)
+                    || UbiquitousFile.isInICloud(url)
             }
             guard !reachable.isEmpty else { continue }
             let key = EventsImportRunner.eventKey(event) + "|\(clips.count)"

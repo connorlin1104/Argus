@@ -79,6 +79,15 @@ enum VideoAnalysisRunner {
                 group.addTask {
                     let didAccess = item.url.startAccessingSecurityScopedResource()
                     defer { if didAccess { item.url.stopAccessingSecurityScopedResource() } }
+                    // Offloaded iCloud Drive clips are placeholders: fetch
+                    // the real file first, or the scan "finishes" instantly
+                    // with nothing decoded. A failed download counts as an
+                    // interrupted decode (retried once, then skipped).
+                    // TUNING: how long one clip may take to download.
+                    guard await UbiquitousFile.ensureDownloaded([item.url], timeout: 300) else {
+                        return (item, ClipScanResult(detections: [], humanContext: [],
+                                                     decodeInterrupted: true))
+                    }
                     let scan = await DetectionEngine.runDetections(
                         url: item.url,
                         vfovDegrees: item.vfovDegrees
@@ -118,6 +127,7 @@ enum VideoAnalysisRunner {
             let video = videos[item.index]
             let didAccess = item.url.startAccessingSecurityScopedResource()
             defer { if didAccess { item.url.stopAccessingSecurityScopedResource() } }
+            _ = await UbiquitousFile.ensureDownloaded([item.url], timeout: 300)
             let scan = await DetectionEngine.runDetections(
                 url: item.url,
                 vfovDegrees: item.vfovDegrees

@@ -61,6 +61,11 @@ struct SyncedMultiCamPlayerView: View {
     /// a few seconds on iPhone, and the black tiles it shows in the meantime
     /// read as a hang without a spinner.
     @State var isLoadingPlayers: Bool = false
+    /// Text under the loading spinner ("Downloading from iCloud…" while
+    /// offloaded clips come down).
+    @State var loadingMessage: String = "Loading footage…"
+    /// Shown over the tiles when footage couldn't be made playable.
+    @State var footageNotice: String? = nil
     /// Per-camera width:height ratio measured from each clip's video track.
     /// Tesla footage size differs by hardware generation (HW3 is 4:3, HW4 is
     /// ~3:2), so tiles read from here instead of assuming one ratio.
@@ -145,6 +150,7 @@ struct SyncedMultiCamPlayerView: View {
         }
         .task(id: videoFingerprint) {
             isLoadingPlayers = true
+            footageNotice = nil
             await setupPlayers()
             isLoadingPlayers = false
             // Cosmetic (tiles show the 4:3 fallback until ratios land) — no
@@ -163,13 +169,26 @@ struct SyncedMultiCamPlayerView: View {
             ProgressView()
                 .controlSize(.large)
                 .tint(.white)
-            Text("Loading footage…")
+            Text(loadingMessage)
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.white.opacity(0.85))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.black.opacity(0.35))
         .allowsHitTesting(false)
+    }
+
+    /// UI: message over the tiles when footage can't play (e.g. an iCloud
+    /// download failed), so black tiles don't read as a bug.
+    private func noticeOverlay(_ text: String) -> some View {
+        Text(text)
+            .font(.callout.weight(.medium))
+            .foregroundStyle(.white.opacity(0.9))
+            .multilineTextAlignment(.center)
+            .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.black.opacity(0.35))
+            .allowsHitTesting(false)
     }
 
     /// macOS / iPad / iPhone-portrait layout — natural vertical stacking with
@@ -194,7 +213,11 @@ struct SyncedMultiCamPlayerView: View {
                 }
             }
             .overlay {
-                if isLoadingPlayers { loadingOverlay }
+                if isLoadingPlayers {
+                        loadingOverlay
+                    } else if let footageNotice {
+                        noticeOverlay(footageNotice)
+                    }
             }
 
             keyboardShortcutLayer
@@ -242,7 +265,11 @@ struct SyncedMultiCamPlayerView: View {
                     }
                 }
                 .overlay {
-                    if isLoadingPlayers { loadingOverlay }
+                    if isLoadingPlayers {
+                        loadingOverlay
+                    } else if let footageNotice {
+                        noticeOverlay(footageNotice)
+                    }
                 }
 
                 keyboardShortcutLayer
