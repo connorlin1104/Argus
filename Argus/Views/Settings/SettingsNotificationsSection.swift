@@ -81,12 +81,6 @@ struct SettingsNotificationsSection: View {
                 } label: {
                     Label("View This Week", systemImage: "list.bullet.rectangle")
                 }
-                Button {
-                    notifier.post(.test, title: "Argus",
-                                  body: "Notifications are working.")
-                } label: {
-                    Label("Send Test Notification", systemImage: "paperplane")
-                }
             }
         } header: {
             Text("Notifications")

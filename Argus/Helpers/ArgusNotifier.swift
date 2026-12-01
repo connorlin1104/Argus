@@ -38,7 +38,6 @@ final class ArgusNotifier: NSObject {
         case weeklyDigest
         case watchlistMatch
         case highActivity
-        case test
     }
 
     /// Per-kind opt-outs under the master toggle (both default on).

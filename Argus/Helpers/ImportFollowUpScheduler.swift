@@ -24,6 +24,10 @@ final class ImportFollowUpScheduler {
     /// a single import doesn't feel unresponsive.
     private let settleSeconds: Double = 5
 
+    /// Set by a user-initiated resume so the next drain skips the settle
+    /// wait and the progress banner appears right after the tap.
+    private var startNextDrainImmediately = false
+
     /// TUNING: concurrent clip scans for the per-event priority slices.
     #if os(iOS)
     private let priorityConcurrency = 2
@@ -90,8 +94,10 @@ final class ImportFollowUpScheduler {
         guard activeImports == 0, !isDraining else { return }
         guard !pendingEvents.isEmpty || !pendingVideos.isEmpty else { return }
         drainTask?.cancel()
+        let delay = startNextDrainImmediately ? 0 : settleSeconds
+        startNextDrainImmediately = false
         drainTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(self?.settleSeconds ?? 0))
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
             guard !Task.isCancelled, let self else { return }
             await self.drain(modelContext: modelContext)
         }
@@ -357,7 +363,8 @@ final class ImportFollowUpScheduler {
         }
         guard !retryEvents.isEmpty else { return false }
         Self.saveAttempts(attempts)
-        enqueue(events: retryEvents, videos: retryVideos, modelContext: modelContext)
+        enqueue(events: retryEvents, videos: retryVideos, modelContext: modelContext,
+                immediately: userInitiated)
         return true
     }
 
@@ -428,7 +435,9 @@ final class ImportFollowUpScheduler {
     /// Queue already-stored events for a follow-up pass outside an import
     /// (Settings re-run, launch rescue, manual events). Same pipeline and
     /// same serialization as an import's batch.
-    func enqueue(events: [Event], videos: [VideoRecording], modelContext: ModelContext) {
+    func enqueue(events: [Event], videos: [VideoRecording], modelContext: ModelContext,
+                 immediately: Bool = false) {
+        if immediately { startNextDrainImmediately = true }
         importWillStart()
         importDidFinish(events: events, videos: videos, modelContext: modelContext)
     }

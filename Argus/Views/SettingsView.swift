@@ -40,12 +40,6 @@ struct SettingsView: View {
     @State private var storedBytes: Int64 = 0
     /// Confirmation gate for the destructive "Delete all events" action.
     @State private var confirmDeleteAll: Bool = false
-    /// Feedback for the remove-incomplete action. It always responds to a tap: with nothing incomplete, the tap says so
-    /// instead of silently doing nothing.
-    @State private var incompleteNotice: String = ""
-    @State private var showIncompleteNotice: Bool = false
-    /// Incomplete events pending removal; non-empty drives the confirmation.
-    @State private var pendingIncompleteRemoval: [Event] = []
     /// Migration of legacy drive-referenced clips into app storage. The
     /// button always responds: with nothing to copy, the tap says so.
     @State private var isCopyingClips: Bool = false
@@ -219,39 +213,12 @@ struct SettingsView: View {
     /// next to a button that removes data.
     private var deleteSection: some View {
         Section("Delete Data") {
-            // BUTTON: delete incomplete events (and any clips only they
-            // reference) after confirmation.
-            Button(role: .destructive) {
-                handleRemoveIncompleteTap()
-            } label: {
-                Label("Remove Incomplete Imports…", systemImage: "trash.slash")
-            }
-            .confirmationDialog(
-                "Remove \(pendingIncompleteRemoval.count) incomplete event\(pendingIncompleteRemoval.count == 1 ? "" : "s")?",
-                isPresented: Binding(
-                    get: { !pendingIncompleteRemoval.isEmpty },
-                    set: { if !$0 { pendingIncompleteRemoval = [] } }
-                ),
-                titleVisibility: .visible
-            ) {
-                Button("Remove Incomplete Imports", role: .destructive) {
-                    EventDeleter.delete(events: pendingIncompleteRemoval, modelContext: modelContext)
-                    pendingIncompleteRemoval = []
-                    refreshCounts()
-                }
-                Button("Cancel", role: .cancel) { pendingIncompleteRemoval = [] }
-            } message: {
-                Text("These events never finished importing — the app quit mid-import or their video clips were never selected. Original files on disk are untouched, so you can import them again.")
-            }
-            .alert("Incomplete Imports", isPresented: $showIncompleteNotice) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(incompleteNotice)
-            }
             // BUTTON: wipe everything (events + video records + the app's
             // stored clip copies). Geofences and watchlist entries are kept.
-            Button("Delete All Videos…", role: .destructive) {
+            Button(role: .destructive) {
                 confirmDeleteAll = true
+            } label: {
+                Label("Delete All Videos", systemImage: "trash")
             }
             .disabled(eventCount == 0 && videoCount == 0)
             .confirmationDialog(
@@ -394,16 +361,6 @@ struct SettingsView: View {
                 return sum + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
             }
             pendingUnkeptCleanupCount = candidates.count
-        }
-    }
-
-    private func handleRemoveIncompleteTap() {
-        let incomplete = IncompleteEventDetector.incompleteEvents(modelContext: modelContext)
-        if incomplete.isEmpty {
-            incompleteNotice = "No incomplete imports found — every event finished analyzing."
-            showIncompleteNotice = true
-        } else {
-            pendingIncompleteRemoval = incomplete
         }
     }
 

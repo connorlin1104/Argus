@@ -484,6 +484,8 @@ private struct EventsListRoot: View {
                     // TEXT: analyzing banner
                     Text("Analyzing videos… \(videoAnalyzer.completedVideos)/\(videoAnalyzer.totalVideos)")
                         .font(.callout.monospacedDigit())
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
                     if let started = videoAnalyzer.batchStartedAt {
                         // UI: elapsed clock — ticks on its own via the .timer style.
                         Text(started, style: .timer)
