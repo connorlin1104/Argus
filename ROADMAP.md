@@ -65,7 +65,7 @@ vector CGContext PDF; stills picked from persisted detection markers
 ## Tier 3 — Proactivity & reach
 
 5. **Notifications / weekly digest** — notification plumbing DONE
-   (`ArgusNotifier`, Settings toggle + test button, analysis-finished alert
+   (`ArgusNotifier`, Settings toggle, analysis-finished alert
    when Argus isn't frontmost). Fact check: iOS suspends the app on lock and
    video decode fails in the background, so "lock the phone and get pinged
    when analysis is done" only works on macOS today; iOS 26
@@ -108,7 +108,9 @@ vector CGContext PDF; stills picked from persisted detection markers
   deleted mid-queue are skipped instead of trapping. At launch (and after
   each import), any event with unscanned clips Argus can reach is resumed,
   up to 3 automatic tries per event; the count resets when a pass scans
-  every clip, so a crashing clip can't crash-loop.
+  every clip, so a crashing clip can't crash-loop. The analyzing banner
+  has Cancel; a cancelled scan stays paused across launches until Resume,
+  a new import, or a new watchlist plate.
 - ~~Manual event creation from arbitrary footage~~ — DONE (Nov 30). Import
   menu → Select Files… (Files) or Import from Photos… takes any videos
   (RecentClips, loose clips, phone videos) and makes one event per
