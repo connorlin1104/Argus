@@ -26,6 +26,10 @@ struct ImportInstructionsSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
+                // UI: looping how-to clip (import-help.mp4); hidden in
+                // Release builds until the file is added.
+                GuideVideoView(resource: "import-help")
+                    .padding([.horizontal, .top], 16)
                 VStack(alignment: .leading, spacing: 12) {
                     // TEXT: import help steps
                     step(1, symbol: "cable.connector",

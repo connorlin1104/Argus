@@ -94,9 +94,8 @@ vector CGContext PDF; stills picked from persisted detection markers
   - Video slot: DONE. `GuideVideoView` plays a muted, looping clip from the
     bundle; drop the file into Argus/ and it plays with no code change.
   - TODO: record `import-scope.mp4` (5–10 s, about 16:9, no audio track).
-  - TODO: record a help-sheet video and add
-    `GuideVideoView(resource: "import-help")` to the top of
-    `ImportInstructionsSheet`. Its text stays as is, per Connor.
+  - TODO: record `import-help.mp4` (same specs). The slot is already at
+    the top of `ImportInstructionsSheet`. Its text stays as is, per Connor.
 - ~~Detected-path trajectory overlay on video playback~~ — DONE (Nov 29):
   fading red path + feet ring per person on each camera tile, P / walking-
   figure toggle. Built from stored `DetectionMarker` positions; legacy
