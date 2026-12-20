@@ -67,6 +67,9 @@ private struct EventsListRoot: View {
     /// (not by the menu content) because menu views are torn down on dismiss —
     /// a preview anchored inside them never presents.
     @State private var quickLookURL: URL? = nil
+    /// Clip-action failure message (unplugged drive, moved files) from the row
+    /// share menu. Owned here for the same teardown reason as `quickLookURL`.
+    @State private var shareWarning: String? = nil
     /// Import picker, both platforms. On iOS a few USB / SD storage providers
     /// don't surface an "Open" affordance in the system folder picker, so a
     /// multi-file mode stays available as a fallback. Mode is stored separately
@@ -674,6 +677,16 @@ private struct EventsListRoot: View {
         // Presenter for the context menu's Quick Look — anchored here so it
         // survives the menu's dismissal.
         .quickLookPreview($quickLookURL)
+        // Clip-action failure alert — anchored here (not in the menu) so it
+        // survives the menu's dismissal.
+        .alert("Can't read footage", isPresented: Binding(
+            get: { shareWarning != nil },
+            set: { if !$0 { shareWarning = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(shareWarning ?? "")
+        }
     }
 
     /// Status row for the Return-triggered AI search: progress while the two
@@ -778,6 +791,7 @@ private struct EventsListRoot: View {
                     EventRowContextMenu(
                         event: event,
                         quickLookURL: $quickLookURL,
+                        shareWarning: $shareWarning,
                         onRename: { beginRename(event) },
                         onDelete: { pendingDeletion = [event] }
                     )

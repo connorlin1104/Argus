@@ -64,6 +64,9 @@ struct EventDetailView: View {
     /// Quick Look target for the toolbar share menu. Owned here (not by the
     /// menu content) because menu views are torn down on dismiss.
     @State private var quickLookURL: URL? = nil
+    /// Clip-action failure message (unplugged drive, moved files) from the
+    /// share menu. Owned here for the same teardown reason as `quickLookURL`.
+    @State private var shareWarning: String? = nil
     /// Keep-on-device state: true while footage is copying into the app.
     @State private var isKeeping: Bool = false
     /// Keep failure explanation (drive unplugged, disk full). The button
@@ -175,6 +178,16 @@ struct EventDetailView: View {
         // Presenter for the share menu's Quick Look — anchored here so it
         // survives the menu's dismissal.
         .quickLookPreview($quickLookURL)
+        // Clip-action failure alert — anchored here (not in the menu) so it
+        // survives the menu's dismissal.
+        .alert("Can't read footage", isPresented: Binding(
+            get: { shareWarning != nil },
+            set: { if !$0 { shareWarning = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(shareWarning ?? "")
+        }
     }
 
     /// TEXT: title shown in the navigation bar.
@@ -656,7 +669,7 @@ struct EventDetailView: View {
         // the same menu the row context menu offers, surfaced where users
         // actually look for it.
         ToolbarItem {
-            EventShareMenu(event: event, quickLookURL: $quickLookURL)
+            EventShareMenu(event: event, quickLookURL: $quickLookURL, shareWarning: $shareWarning)
         }
         // BUTTON: favorite toggle (star)
         ToolbarItem {

@@ -27,15 +27,27 @@ struct EventShareMenu: View {
     /// content silently does nothing.
     @Binding var quickLookURL: URL?
 
+    /// Set when a clip action can't read any footage (unplugged drive, moved
+    /// files). Owned by the host (same teardown reason as `quickLookURL`) so
+    /// the alert survives the menu's dismissal — a clip button that silently
+    /// no-ops reads as "unresponsive" (2.1a).
+    @Binding var shareWarning: String?
+
     /// Matched videos by timestamp overlap (same predicate EventDetailView uses).
     @Query private var matchedVideos: [VideoRecording]
     /// Whole watchlist — the evidence report's watchlist callout matches
     /// against it.
     @Query private var watchlist: [Watchlist]
 
-    init(event: Event, quickLookURL: Binding<URL?>) {
+    /// Shared explanation for the "no footage could be read" alert — the
+    /// unplugged-drive case is by far the most common cause.
+    private static let unreadableFootageMessage =
+        "Argus couldn't read this event's clips. If the footage is on a drive, make sure it's connected, then try again."
+
+    init(event: Event, quickLookURL: Binding<URL?>, shareWarning: Binding<String?>) {
         self.event = event
         _quickLookURL = quickLookURL
+        _shareWarning = shareWarning
         let t = event.timestamp
         let cutoff = EventClipMatcher.earliestClipEnd(for: t)
         _matchedVideos = Query(
@@ -49,7 +61,14 @@ struct EventShareMenu: View {
         Menu {
             // BUTTON: stage clips, then open the system share sheet
             Button {
-                Task { presentShare(urls: await stageClips()) }
+                Task {
+                    let urls = await stageClips()
+                    if urls.isEmpty {
+                        shareWarning = Self.unreadableFootageMessage
+                    } else {
+                        presentShare(urls: urls)
+                    }
+                }
             } label: {
                 Label("Share clips…", systemImage: "square.and.arrow.up")
             }
@@ -91,7 +110,13 @@ struct EventShareMenu: View {
 
             // BUTTON: open the most active matched clip in Quick Look
             Button {
-                Task { quickLookURL = await stageQuickLookClip() }
+                Task {
+                    if let url = await stageQuickLookClip() {
+                        quickLookURL = url
+                    } else {
+                        shareWarning = Self.unreadableFootageMessage
+                    }
+                }
             } label: {
                 Label("Quick Look", systemImage: "eye")
             }
@@ -166,6 +191,9 @@ struct EventShareMenu: View {
     #if os(macOS)
     /// Copy the matched clip files into a folder the user picks. The open
     /// panel's grant covers the chosen directory, so vend can write there.
+    /// Clips land in a dated subfolder (so a multi-clip event stays grouped
+    /// instead of scattering loose files into the chosen directory), and the
+    /// result is reported: silence here looked exactly like a failure.
     @MainActor
     private func saveClips() async {
         let panel = NSOpenPanel()
@@ -175,13 +203,41 @@ struct EventShareMenu: View {
         panel.prompt = "Save Clips"
         panel.message = "Choose a folder for this event's clips."
         guard panel.runModal() == .OK, let dir = panel.url else { return }
+
+        let subfolder = Self.saveFolderName(for: event)
+        var saved = 0
+        var failed: [String] = []
         for video in matchedVideos {
             do {
-                _ = try EventFileVendor.vend(video: video, stagingRoot: dir)
+                _ = try EventFileVendor.vend(video: video, stagingRoot: dir, subfolder: subfolder)
+                saved += 1
             } catch {
+                failed.append(video.url.lastPathComponent)
                 print("EventShareMenu: couldn't save \(video.url.lastPathComponent): \(error)")
             }
         }
+
+        let destination = dir.appendingPathComponent(subfolder, isDirectory: true)
+        if saved == 0 {
+            shareWarning = Self.unreadableFootageMessage
+        } else if !failed.isEmpty {
+            shareWarning = "Saved \(saved) of \(saved + failed.count) clips to “\(subfolder)”. \(failed.count) couldn't be read — if they're on a drive, make sure it's connected. Missing: \(failed.joined(separator: ", "))"
+            NSWorkspace.shared.activateFileViewerSelecting([destination])
+        } else {
+            // All good — jump the user to the files they just saved.
+            NSWorkspace.shared.activateFileViewerSelecting([destination])
+        }
+    }
+
+    /// Filesystem-safe dated folder name for saved clips, e.g.
+    /// "Front Door Camera 2026-12-19 14-30-05" or "Event 2026-12-19 14-30-05".
+    private static func saveFolderName(for event: Event) -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd HH-mm-ss"
+        let stamp = fmt.string(from: event.timestamp)
+        let base = event.customName.isEmpty ? "Event" : event.customName
+        let name = "\(base) \(stamp)"
+        return name.components(separatedBy: CharacterSet(charactersIn: "/:")).joined(separator: "-")
     }
 
     /// Generate the Evidence Package PDF directly at a user-chosen location.
