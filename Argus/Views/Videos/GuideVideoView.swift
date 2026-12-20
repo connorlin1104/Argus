@@ -23,11 +23,19 @@ import AVFoundation
 struct GuideVideoView: View {
     /// Bundle resource name without extension, e.g. "import-scope".
     let resource: String
-    // TUNING: frame shape for the clip and placeholder.
+    // TUNING: fallback frame shape, used for the placeholder and until the
+    // clip's real aspect ratio loads. The live clip sizes to its own shape
+    // (portrait or landscape), so a phone screen recording doesn't pillar-box.
     var aspectRatio: CGFloat = 16.0 / 9.0
+    // TUNING: cap so a tall portrait clip doesn't dominate the sheet. Landscape
+    // clips at sheet width stay well under this, so the cap only bites portrait.
+    var maxHeight: CGFloat = 360
 
     @State private var player: AVQueuePlayer?
     @State private var looper: AVPlayerLooper?
+    /// The clip's real display aspect ratio (width / height, rotation applied),
+    /// loaded from the asset; nil until it lands, then we size to it.
+    @State private var displayAspect: CGFloat?
 
     private var url: URL? {
         Bundle.main.url(forResource: resource, withExtension: "mp4")
@@ -43,11 +51,13 @@ struct GuideVideoView: View {
                     Color.secondary.opacity(0.1)
                 }
             }
-            .aspectRatio(aspectRatio, contentMode: .fit)
+            .aspectRatio(displayAspect ?? aspectRatio, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: maxHeight)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .accessibilityHidden(true)
             .onAppear { start(url) }
             .onDisappear { stop() }
+            .task { await loadAspect(url) }
         } else {
             placeholder
         }
@@ -88,6 +98,20 @@ struct GuideVideoView: View {
 
     private func stop() {
         player?.pause()
+    }
+
+    /// Read the clip's natural size and rotation so the frame matches its real
+    /// shape — a portrait phone recording stores a rotation transform, so we
+    /// apply it before computing width / height.
+    private func loadAspect(_ url: URL) async {
+        guard displayAspect == nil else { return }
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let size = try? await track.load(.naturalSize),
+              let transform = try? await track.load(.preferredTransform) else { return }
+        let rect = CGRect(origin: .zero, size: size).applying(transform)
+        let width = abs(rect.width), height = abs(rect.height)
+        if width > 0, height > 0 { displayAspect = width / height }
     }
 }
 

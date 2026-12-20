@@ -26,9 +26,10 @@ struct ImportInstructionsSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                // UI: looping how-to clip (import-help.mp4); hidden in
-                // Release builds until the file is added.
-                GuideVideoView(resource: "import-help")
+                // UI: looping how-to clip; reuses the import-scope clip so a
+                // single recording covers both slots. Hidden in Release builds
+                // until the file is added.
+                GuideVideoView(resource: ImportScopeSheet.guideVideo)
                     .padding([.horizontal, .top], 16)
                 VStack(alignment: .leading, spacing: 12) {
                     // TEXT: import help steps
