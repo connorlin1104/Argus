@@ -196,6 +196,13 @@ struct EventShareMenu: View {
     /// result is reported: silence here looked exactly like a failure.
     @MainActor
     private func saveClips() async {
+        // Warn up front if nothing can be read, so the user isn't made to pick
+        // a destination for an event whose footage is offline.
+        guard anyClipReachable() else {
+            shareWarning = Self.unreadableFootageMessage
+            return
+        }
+
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -227,6 +234,19 @@ struct EventShareMenu: View {
             // All good — jump the user to the files they just saved.
             NSWorkspace.shared.activateFileViewerSelecting([destination])
         }
+    }
+
+    /// True if at least one matched clip resolves to a file that's actually on
+    /// disk right now — the same resolution vend uses, minus the copy. Lets the
+    /// save flow warn before the panel instead of after the user picks a folder.
+    private func anyClipReachable() -> Bool {
+        for video in matchedVideos {
+            guard let url = BookmarkResolver.resolveURL(for: video) else { continue }
+            let didAccess = url.startAccessingSecurityScopedResource()
+            defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+            if FileManager.default.fileExists(atPath: url.path) { return true }
+        }
+        return false
     }
 
     /// Filesystem-safe dated folder name for saved clips, e.g.
