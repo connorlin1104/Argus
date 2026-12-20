@@ -90,7 +90,7 @@ struct VideoListView: View {
                 // TEXT: nothing-to-remove explainer
                 ? "Every clip in the library belongs to an event."
                 // TEXT: trim explainer — clips events use are never removed
-                : "These clips aren't part of any event and only show in this list. Every event keeps all of its clips, and the original files on your drive are never touched.")
+                : "This removes only the clips not attached to any event. Clips that belong to an event stay, and the original files on your drive are never touched.")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // UI: the video popup is a manual overlay on both platforms so that
