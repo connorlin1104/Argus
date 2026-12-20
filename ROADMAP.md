@@ -10,12 +10,16 @@ and Tier 2 behavior classification. Remaining untested paths all need
 the Tesla drive on hand: behavior backfill scan, its detached-drive
 alert, idempotent re-run, and the detached-drive export warning.
 
-1.3 (Nov 30): built, needs on-device testing. Includes the trajectory
-overlay, local notifications (analysis finished, watchlist match, high
-activity), the weekly digest, plate re-ID ("Seen Before"), iOS clip
-export, hardened import follow-ups, manual events from clips, and the
-redesigned import scope sheet. Still to do before shipping: record the two
-guide videos and run the device tests.
+1.3 (Nov 30): built, device-tested Dec 19–20 against a ~300 GB Tesla drive.
+Includes the trajectory overlay, local notifications (analysis finished,
+watchlist match, high activity), the weekly digest, plate re-ID ("Seen
+Before"), iOS clip export, hardened import follow-ups, manual events from
+clips, and the redesigned import scope sheet. Guide video DONE: a single
+portrait screen-recording (`import-scope.mp4`) now feeds both the scope
+sheet and the import-help sheet; `GuideVideoView` auto-sizes to the clip's
+real shape. Core flows passed (idempotent re-run, watchlist scan, analysis
+on launch). The drive session surfaced a punch list — see "Tier 5 — Field
+feedback" below. Build 6 should ship after the Tier 5 bug fixes.
 
 ## Tier 0 — Bug fixes (shipped in 1.2)
 
@@ -92,10 +96,12 @@ vector CGContext PDF; stills picked from persisted detection markers
     month / Everything / Pick dates) with sizes, and one Import button, so a
     stray tap never starts an import.
   - Video slot: DONE. `GuideVideoView` plays a muted, looping clip from the
-    bundle; drop the file into Argus/ and it plays with no code change.
-  - TODO: record `import-scope.mp4` (5–10 s, about 16:9, no audio track).
-  - TODO: record `import-help.mp4` (same specs). The slot is already at
-    the top of `ImportInstructionsSheet`. Its text stays as is, per Connor.
+    bundle; drop the file into Argus/ and it plays with no code change. It
+    now reads the clip's natural size (rotation applied) and sizes to it,
+    capped at 360 pt tall, so a portrait phone recording doesn't pillar-box.
+  - Guide video: DONE (Dec 19). One 8 s portrait screen recording
+    (`import-scope.mp4`, audio stripped) covers both slots —
+    `ImportInstructionsSheet` now points its slot at `ImportScopeSheet.guideVideo`.
 - ~~Detected-path trajectory overlay on video playback~~ — DONE (Nov 29):
   fading red path + feet ring per person on each camera tile, P / walking-
   figure toggle. Built from stored `DetectionMarker` positions; legacy
@@ -118,3 +124,92 @@ vector CGContext PDF; stills picked from persisted detection markers
   Tesla clips borrow location from the nearest imported event. Then the
   normal scan + summary pipeline runs. Videos
   tab "Transfer to Events" now gets the same zone, trip, scan and summary.
+
+## Tier 5 — Field feedback (Dec 19–20 drive session)
+
+Punch list from testing 1.3 against a ~300 GB real Tesla drive. The headline
+theme is that detection ignores distance and dwell time, which makes "High
+Activity" and "Touched" mostly noise. Grouped by priority.
+
+### 5A. Build-6 bug fixes (ship-blockers)
+
+All DONE (Dec 20). The three clip actions shared one root cause: when
+`EventFileVendor.vend` can't resolve the footage (unplugged drive, moved
+files) it threw, the catch only `print`ed, and the action silently no-oped.
+Fix: a host-owned `shareWarning` binding (same teardown pattern as
+`quickLookURL`) threaded through `EventShareMenu` → `EventRowContextMenu` →
+`EventsListView`/`EventDetailView`, surfaced as a "Can't read footage" alert.
+
+- **Share clips — silent when drive disconnected.** DONE. Empty staging now
+  raises the alert instead of `presentShare` bailing on `[]`.
+- **Save clips to folder — silent failure + loose files.** DONE. Now writes
+  into a dated subfolder ("`<name> yyyy-MM-dd HH-mm-ss`"), reveals it in
+  Finder on success, and alerts on total/partial read failure.
+- **Quick Look — no-op when drive disconnected.** DONE. Nil staging raises
+  the alert.
+- **Videos-tab delete copy is inaccurate.** DONE. Dropped the false "only
+  show in this list" claim; reworded to "removes only the clips not attached
+  to any event." Behavior was already correct.
+
+### 5B. Distance- and dwell-aware detection (the moat — biggest items)
+
+- **Distance must weight severity.** Today the scrubber paints the same red
+  for a person right next to the car and one barely visible in the distance.
+  Color/severity should scale with proximity.
+- **Dwell time matters as much as distance.** Someone close for a *long* time
+  = high activity; someone merely walking past (close but briefly) = not.
+  Combine proximity × sustained duration.
+- **High Activity rework (depends on the two above).** Currently near-useless:
+  dominated by false positives from distant pedestrians (e.g. a busy
+  supermarket lot). Re-score with distance + dwell so far-away crowds stop
+  flagging.
+- **Car-perimeter line / bounding box for contact detection.** Draw a
+  buffered perimeter (an imaginary line a bit outside the car) on every clip;
+  something crossing into it is a strong signal of contact/intrusion.
+  (Connor to elaborate on exact geometry if needed.)
+- **"Touched" rework.** The current Touched banner is useless — it mostly
+  fires on people touching *other* cars nearby. Re-anchor it to our car via
+  the perimeter line above: a crossing of the buffered line becomes the
+  Touched signal instead of the current heuristic.
+- **AI search + summary recall is poor.** A known collision clip ("a lady hit
+  our car") couldn't be found through any search phrasing; Connor had to dig
+  manually for ~1 hour. Improve NL-search recall and the summary's coverage
+  of contact/impact events.
+
+### 5C. Behavior change
+
+- **Drop auto save-to-device on a flagged plate.** Instead: post a
+  notification so the user knows, and auto-sort flagged events to the top of
+  the Events tab (when not filtered out), rather than silently keeping
+  footage. (Supersedes the current `watchlistDidChange` auto-keep.)
+
+### 5D. Navigation & UX
+
+- **Event-to-event navigation.** Moving between events requires open → exit →
+  remember place → open next. Add iOS left/right swipe between events and Mac
+  arrow-key navigation.
+- **Jump from an event to its clips in the Videos tab.** With ~10 000 videos,
+  finding the matching date means tedious scrolling. Add a "find more in
+  Videos tab" action that jumps to the event's date, and/or a top-of-list
+  sort / date-input control on the Videos tab.
+- **Mac export as a folder.** Exporting on Mac drops 4 loose files; bundle
+  them into one folder containing the 4 clips.
+- **Exit-event lag on Mac (low).** Brief hitch when leaving an event, plus
+  over-scroll (one scroll gesture travels too far). Possibly just lag.
+
+### 5E. Lower priority
+
+- **Analysis throughput (low).** 1 947 clips took 6 h 37 m. Expected, but a
+  candidate for later optimization.
+- **Verify alert-banner + Seen Before triggers.** Neither surfaced in testing;
+  likely by design (Seen Before needs the same plate in a *prior* event, and
+  the matched plate appeared in only one). Confirm the exact conditions.
+- **Watchlist-add idempotency.** A second watchlist add re-scanned 41 clips
+  when it should have found 0. Suspect clips with *no* detections never get
+  their `markersJSON` written ("" instead of "[]"), so they look unscanned
+  forever and re-queue on every add. Fast today, but a correctness leak.
+- **Analysis-finished summary alert.** After a scan, tell the user what was
+  (or wasn't) found — e.g. "1 clip flagged." Extends the existing
+  analysis-finished notification.
+- **Rewrite `BehaviorTestChecklist.md` steps 7–8** for the automatic flow
+  (the "Analyze Behaviors in Event Clips" button was removed Nov 30).
