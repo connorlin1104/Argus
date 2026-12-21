@@ -54,6 +54,26 @@ struct ImportAlertsTests {
         #expect(alerts[1].eventKey == "busy")
         #expect(alerts[1].body.contains("Event busy"))
     }
+
+    // 5E-2: the analysis-finished summary line.
+
+    @Test func flaggedCountMatchesTheBannerSignals() {
+        // A watchlist event that's also busy counts once, not twice.
+        let events = [
+            snap("watch", score: 0.9, plates: ["AAA111"]),
+            snap("busy", score: 0.8),
+            snap("calm", score: 0.66),   // at the threshold, not above → not flagged
+            snap("quiet", score: 0.1),
+        ]
+        #expect(ImportAlerts.flaggedCount(for: events) == 2)
+        #expect(ImportAlerts.flaggedCount(for: []) == 0)
+    }
+
+    @Test func summaryLineReadsNaturally() {
+        #expect(ImportAlerts.finishedSummaryLine(flagged: 0) == "Nothing notable.")
+        #expect(ImportAlerts.finishedSummaryLine(flagged: 1) == "1 event flagged.")
+        #expect(ImportAlerts.finishedSummaryLine(flagged: 3) == "3 events flagged.")
+    }
 }
 
 struct PlateSightingsTests {

@@ -311,6 +311,18 @@ autosave isn't flushing, add an explicit save; if it is, the leak is elsewhere
 reproducing.
 
 ### 5E-2 — Analysis-finished summary alert
+**Status: done.** The "Analysis finished" notification (`VideoAnalyzer.endBatch`)
+now appends a one-line result built from the pass's events: "1 event flagged." /
+"3 events flagged." / "Nothing notable." Flagged = the same signals the per-kind
+banners fire on — a watchlist plate match OR a high-activity score
+(`ImportAlerts.flaggedCount`, distinct events, so a watchlist-and-busy event
+counts once) — so the summary and the banners always agree. The import pass
+(`ImportFollowUpScheduler`) feeds the count from its `alertSnapshots`; the manual
+Videos-tab scan passes nil (no event context) and keeps the plain clip count.
+Covered by `ImportAlertsTests` (flaggedCount + wording). VERIFY on-device once:
+import footage with Argus in the background, confirm the finished banner names
+the flagged count.
+
 Extend the existing analysis-finished notification (ArgusNotifier) with a
 one-line result: "1 clip flagged" / "nothing notable." Compute from the pass's
 new/updated events.

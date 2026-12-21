@@ -260,7 +260,8 @@ final class ImportFollowUpScheduler {
         // library pegged the phone for the better part of an hour on big
         // imports, and the timeline already surfaces those clips. The
         // Videos tab's manual scan covers them if the user wants markers.
-        VideoAnalyzer.shared.endBatch()
+        VideoAnalyzer.shared.endBatch(
+            flaggedEvents: ImportAlerts.flaggedCount(for: alertSnapshots))
     }
 
     /// Wrap up events a Cancel left unfinished: reveal any still hidden

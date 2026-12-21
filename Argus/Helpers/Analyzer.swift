@@ -263,14 +263,22 @@ class VideoAnalyzer {
         ImportFollowUpScheduler.shared.userPausedAnalysis()
     }
 
-    func endBatch() {
+    /// - Parameter flaggedEvents: how many events this pass surfaced
+    ///   (watchlist match or high activity), for the summary line. Nil when
+    ///   the caller has no event context (the manual Videos-tab scan) — then
+    ///   the notification stays the plain clip count.
+    func endBatch(flaggedEvents: Int? = nil) {
         // Only worth a ping if the user walked away mid-batch — they can
         // already see the progress chip when Argus is frontmost.
         if completedVideos > 0 {
             let clips = completedVideos == 1 ? "1 clip" : "\(completedVideos) clips"
+            var body = "Argus finished analyzing \(clips)."
+            if let flaggedEvents {
+                body += " " + ImportAlerts.finishedSummaryLine(flagged: flaggedEvents)
+            }
             ArgusNotifier.shared.post(.analysisFinished,
                                       title: "Analysis finished",
-                                      body: "Argus finished analyzing \(clips).",
+                                      body: body,
                                       onlyWhenInactive: true)
         }
         isAnalyzing = false

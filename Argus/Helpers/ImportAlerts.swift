@@ -71,6 +71,27 @@ enum ImportAlerts {
         return out
     }
 
+    /// Distinct events in this pass worth surfacing: a watchlist plate match
+    /// or a high-activity score. A watchlist event that's also busy counts
+    /// once. Drives the analysis-finished summary line (5E-2) — the same
+    /// signals the per-kind banners above fire on, so the count and the
+    /// banners always agree.
+    static func flaggedCount(for events: [Snapshot]) -> Int {
+        events.filter {
+            !$0.watchlistPlates.isEmpty || $0.score > highActivityThreshold
+        }.count
+    }
+
+    /// The one-line result appended to the "Analysis finished" notification:
+    /// how many events this pass flagged, or that nothing stood out.
+    static func finishedSummaryLine(flagged: Int) -> String {
+        switch flagged {
+        case 0: return "Nothing notable."
+        case 1: return "1 event flagged."
+        default: return "\(flagged) events flagged."
+        }
+    }
+
     private static func orderedUnique(_ items: [String]) -> [String] {
         var seen = Set<String>()
         return items.filter { seen.insert($0).inserted }
