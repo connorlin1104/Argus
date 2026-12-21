@@ -247,6 +247,16 @@ popover presentation on iPhone.
   scrolls to the nearest day group.
 
 ### 5D-3 — Mac export as a folder
+**Status: verified — no code change.** Audited every Mac path that writes clip
+files to a user-chosen location: the per-event "Save clips to folder…"
+(`EventShareMenu.saveClips`) writes into a dated subfolder (`saveFolderName`,
+lines 214/219), and the multi-event Export (`EventsListView` →
+`EventExporter.export`) zips with per-event dated subfolders (`folderName`, line
+97). The only loose writes are into temp staging for the share sheet / Quick
+Look, which never touch a user directory. The "4 loose files" report maps to one
+event's ≤4 clips from the per-event save path — already fixed in 1.3. VERIFY
+on-device once: run "Save clips to folder…" and confirm the dated subfolder.
+
 - `EventExporter` already writes dated subfolders into the zip
   (EventExporter.swift:97, 243–248). The loose-files complaint is the per-event
   `EventShareMenu.saveClips` path — already fixed in 1.3 to use a dated subfolder.
