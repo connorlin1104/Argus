@@ -1,6 +1,6 @@
 # Tier 2 Behavior Classification — Manual Test Checklist
 
-Work top to bottom. Steps 1–2 need the Tesla drive connected (or clips otherwise reachable). Step 7 needs it unplugged, so do it last before the final re-run.
+Work top to bottom. Steps 1–2 need the Tesla drive connected (or clips otherwise reachable). Step 7 needs it unplugged, so do it last before the final re-run. Analysis runs automatically (at launch and after an import) — there is no longer an "Analyze Behaviors" button; to force a re-scan, use the scan button on the Videos tab.
 
 ## 1. Backfill the library
 
@@ -58,18 +58,21 @@ Work top to bottom. Steps 1–2 need the Tesla drive connected (or clips otherwi
 
 **Pass:** placeholder summaries gain movement language; good summaries untouched.
 
-## 7. Detached drive warning
+## 7. Detached drive (graceful wait)
 
-- [ ] Quit nothing, just **unplug the Tesla drive**
-- [ ] Settings → tap **Analyze Behaviors in Event Clips** again
-- [ ] An alert should report that N clips are on a drive that isn't connected and to plug it in and run again — not a silent no-op, not an error
+Analysis is automatic now — there's no "Analyze Behaviors" button — so this
+checks that unreachable footage degrades gracefully instead of erroring.
 
-**Pass:** the alert appears with a count.
+- [ ] **Unplug the Tesla drive**, then quit and relaunch Argus (the resume pass runs at launch)
+- [ ] Watch the Events tab: events whose clips live only on the unplugged drive should stay in their pending / **Incomplete** state — Argus quietly waits for the drive
+- [ ] Confirm no error alert fires and no false "no activity" summary gets written for those events
+
+**Pass:** unreachable footage is left for later, never marked analyzed-empty, no crash or error.
 
 ## 8. Idempotence (final re-run)
 
-- [ ] Reconnect the drive
-- [ ] Run **Analyze Behaviors in Event Clips** one more time
+- [ ] Reconnect the drive. The clips become reachable again, so either relaunch (the resume pass re-queues them) or open the **Videos** tab and use the scan button to force a re-scan
+- [ ] Wait for analysis to finish
 - [ ] Re-check one event from step 2: chips should be the same (no duplicates), plates unchanged, summary not rewritten
 
 **Pass:** second run changes nothing visible.

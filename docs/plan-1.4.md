@@ -332,10 +332,35 @@ new/updated events.
 for far/empty clips, skip fully-dark frames. Measure before optimizing.
 
 ### 5E-4 — Verify alert-banner + Seen Before triggers
-Confirm conditions (Seen Before needs the same plate in a *prior* event). Likely
-by-design; document and close.
+**Status: verified — no code change.** Both triggers are by-design and correct:
+
+- **Alert banners** (`ImportAlerts.alerts`, fired per import pass from
+  `ImportFollowUpScheduler`): a **Watchlist match** banner when an event matched a
+  watched plate, and a **High activity** banner when `score > 0.66` AND the event
+  isn't already a watchlist hit (dedupe — never two banners for one event). At
+  most one banner per kind per pass, naming the newest. These are the same
+  signals 5E-2's finished-summary line counts.
+- **Seen Before** (`EventPlateSightingsSection` + `PlateSightings.sightings`):
+  shows when a plate this event's scan confirmed (≥2 frames → `Event.plateText`)
+  also appears on **at least one other event**, matched in OCR-folded form so
+  look-alikes count as one vehicle; hidden when nothing repeats.
+
+One correction to this item's premise: Seen Before does **not** require a *prior*
+event — it links the focus plate to any other event with the same plate, **past
+or future** (sorted newest-first, with a within-a-week "nearby" count). That's
+intentional and correct for retroactive imports, where a later import can surface
+an earlier sighting. No change needed; closing.
 
 ### 5E-5 — Rewrite `BehaviorTestChecklist.md` steps 7–8
+**Status: done (doc only).** Steps 7–8 referenced the removed "Analyze Behaviors
+in Event Clips" Settings button. Rewrote step 7 ("Detached drive") to test the
+automatic flow's graceful degradation — unplug + relaunch, confirm unreachable
+footage stays pending/Incomplete and is never marked analyzed-empty or thrown as
+an error (matches `resumeUnfinishedAnalysis`, which skips unreachable clips
+without burning a retry). Rewrote step 8 to force the re-run via a relaunch (the
+resume pass) or the Videos-tab scan button. Updated the intro to note analysis is
+automatic and point re-scans at the Videos tab.
+
 The "Analyze Behaviors in Event Clips" button was removed Nov 30; the flow is
 automatic now. Update the manual-test steps.
 
