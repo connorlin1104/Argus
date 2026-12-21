@@ -175,6 +175,16 @@ Plan:
 
 ## 5C. Drop auto save-to-device on flagged plate
 
+**Status: done.** Removed both auto-`keep()` calls (import drain + watchlistDidChange);
+manual keep paths untouched. A watchlist match now sets a cached
+`Event.matchesWatchlist` flag (kept fresh by
+`ImportFollowUpScheduler.reconcileWatchlistFlags` on scan, add, remove, and a
+silent launch pass) and `watchlistDidChange` posts the existing ImportAlerts
+watchlist banner instead of copying footage. EventsListView floats flagged
+events to the top in-memory across all sort modes (not on AI-ranked results).
+Covered by WatchlistFlagReconcileTests. Simulator non-functional here — run Cmd-U.
+
+
 Current: `watchlistDidChange` + post-import drain call
 `EventFootageKeeper.keep()` for matching events (ImportFollowUpScheduler.swift:
 220–224, 405–416), silently copying footage to device.

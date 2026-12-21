@@ -94,6 +94,13 @@ final class Event {
     /// pass completes the event.
     var analysisIncomplete: Bool = false
 
+    /// Cached "this event's plate matched a watchlist entry" flag, kept fresh
+    /// by ImportFollowUpScheduler (on scan, on watchlist add/remove, and a
+    /// launch reconcile). Lets the Events list float flagged events to the top
+    /// without recomputing WatchlistMatcher for every row on each render.
+    /// Additive SwiftData default so migration is lossless.
+    var matchesWatchlist: Bool = false
+
     init(source: String, camera: String, city: String, estLatitude: String, estLongitude: String, reason: String, timestamp: Date, interestingnessScore: Double = 0, tag: String = "unknown", summary: String = "") {
         self.source = source
         self.camera = camera

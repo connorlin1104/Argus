@@ -214,14 +214,14 @@ final class ImportFollowUpScheduler {
                     modelContext: modelContext
                 )
             }
-            // Auto-keep: a watchlist plate match is exactly the footage the
-            // car's rolling buffer will overwrite — save it while the drive
-            // is (still) plugged in. Best-effort: the scan just read these
-            // clips, so the sources are almost always reachable right now.
-            if !chunk.event.keptOnDevice && !watchlistEntries.isEmpty,
-               !WatchlistMatcher.matches(event: chunk.event, in: watchlistEntries).isEmpty {
-                try? await EventFootageKeeper.keep(event: chunk.event, modelContext: modelContext)
-            }
+            // A watchlist plate match flags the event so it floats to the top
+            // of the Events list and the pass's heads-up banner names it. We no
+            // longer auto-copy the footage — the user decides whether to keep it
+            // (the banner is the prompt). Computed once here and reused for the
+            // alert snapshot below.
+            let watchMatches = watchlistEntries.isEmpty ? [] :
+                WatchlistMatcher.matches(event: chunk.event, in: watchlistEntries)
+            chunk.event.matchesWatchlist = !watchMatches.isEmpty
             // Scan + summary done — reveal the event in the list. Saved per
             // chunk so each event appears the moment it's ready instead of
             // when the whole batch lands. An event whose chunk matched no
@@ -239,9 +239,7 @@ final class ImportFollowUpScheduler {
             do { try modelContext.save() } catch {
                 print("modelContext.save failed: \(error)")
             }
-            let plates = watchlistEntries.isEmpty ? [] :
-                WatchlistMatcher.matches(event: chunk.event, in: watchlistEntries)
-                    .map { $0.entry.plateText.uppercased() }
+            let plates = watchMatches.map { $0.entry.plateText.uppercased() }
             alertSnapshots.append(ImportAlerts.Snapshot(
                 key: EventsImportRunner.eventKey(chunk.event),
                 name: chunk.event.displayName,
@@ -397,22 +395,61 @@ final class ImportFollowUpScheduler {
     }
 
     /// A plate was added to the watchlist. Stand-in for the old Settings
-    /// "Scan Event Clips for Plates" button: scan event clips that still
-    /// have no plate reads (that pass auto-keeps any new matches per
-    /// event), and keep the footage of already-scanned events that match
-    /// now, before the car's rolling buffer overwrites it. Counts as a user
-    /// request, so it lifts a Cancel pause.
+    /// "Scan Event Clips for Plates" button: scan event clips that still have
+    /// no plate reads, then re-flag already-scanned events that match now so
+    /// they float to the top of the list, and post the watchlist banner for
+    /// the new matches so the user can decide whether to keep the footage (we
+    /// no longer copy it automatically). Counts as a user request, so it lifts
+    /// a Cancel pause.
     func watchlistDidChange(modelContext: ModelContext) {
         resumeUnfinishedAnalysis(modelContext: modelContext, userInitiated: true)
+        let newlyMatched = Self.reconcileWatchlistFlags(modelContext: modelContext)
+        notifyWatchlistMatches(newlyMatched, modelContext: modelContext)
+    }
+
+    /// Recompute every event's cached `matchesWatchlist` flag against the
+    /// current watchlist so flagged events float to the top of the Events
+    /// list. Fresh on both add and remove (a deleted plate un-flags its
+    /// events) and self-healing at launch. Returns the events whose flag
+    /// flipped false→true, for a heads-up; the launch pass ignores that.
+    @MainActor
+    @discardableResult
+    static func reconcileWatchlistFlags(modelContext: ModelContext) -> [Event] {
         let entries = (try? modelContext.fetch(FetchDescriptor<Watchlist>())) ?? []
-        guard !entries.isEmpty else { return }
-        let matches = ((try? modelContext.fetch(FetchDescriptor<Event>())) ?? [])
-            .filter { !$0.keptOnDevice && !WatchlistMatcher.matches(event: $0, in: entries).isEmpty }
-        guard !matches.isEmpty else { return }
-        Task {
-            for event in matches where !event.isDeleted && !event.keptOnDevice {
-                try? await EventFootageKeeper.keep(event: event, modelContext: modelContext)
+        let events = (try? modelContext.fetch(FetchDescriptor<Event>())) ?? []
+        var newlyMatched: [Event] = []
+        var changed = false
+        for event in events {
+            let matched = !entries.isEmpty
+                && !WatchlistMatcher.matches(event: event, in: entries).isEmpty
+            if matched && !event.matchesWatchlist { newlyMatched.append(event) }
+            if event.matchesWatchlist != matched {
+                event.matchesWatchlist = matched
+                changed = true
             }
+        }
+        if changed { try? modelContext.save() }
+        return newlyMatched
+    }
+
+    /// Post the shared watchlist banner (ImportAlerts) for events that just
+    /// started matching, so adding a plate pings the user the same way a fresh
+    /// import does.
+    private func notifyWatchlistMatches(_ events: [Event], modelContext: ModelContext) {
+        guard !events.isEmpty else { return }
+        let entries = (try? modelContext.fetch(FetchDescriptor<Watchlist>())) ?? []
+        let snapshots = events.map { event in
+            ImportAlerts.Snapshot(
+                key: EventsImportRunner.eventKey(event),
+                name: event.displayName,
+                timestamp: event.timestamp,
+                score: event.interestingnessScore,
+                watchlistPlates: WatchlistMatcher.matches(event: event, in: entries)
+                    .map { $0.entry.plateText.uppercased() })
+        }
+        for alert in ImportAlerts.alerts(for: snapshots) {
+            ArgusNotifier.shared.post(alert.kind, title: alert.title,
+                                      body: alert.body, eventKey: alert.eventKey)
         }
     }
 

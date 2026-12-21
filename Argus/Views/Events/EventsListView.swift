@@ -227,25 +227,43 @@ private struct EventsListRoot: View {
     /// Free-text search over the already query-filtered set. This is the only
     /// remaining in-memory pass.
     var filteredEvents: [Event] {
-        let base: [Event]
         // AI results (Return pressed): keep the model's ranked order, mapped
         // through the live query so chip/archive filters still apply — an
-        // event the current chips exclude silently drops from the AI list.
+        // event the current chips exclude silently drops from the AI list. A
+        // watchlist match must NOT jump the line on an explicit query, so the
+        // float below is skipped here.
         if let ids = filterState.aiResultIDs {
             let byID = Dictionary(uniqueKeysWithValues: events.map { ($0.persistentModelID, $0) })
-            base = ids.compactMap { byID[$0] }
-        } else if filterState.searchText.isEmpty {
+            return applyBehaviorFilter(ids.compactMap { byID[$0] })
+        }
+        let base: [Event]
+        if filterState.searchText.isEmpty {
             base = events
         } else {
             base = events.filter { EventSearchMatcher.matches(event: $0, query: filterState.searchText) }
         }
-        // Behavior filter runs in memory, not in the @Query #Predicate —
-        // adding an eighth clause there pushed the macro expansion past the
-        // type-checker's limit. Exact element match, applied to AI results
-        // and keyword results alike.
+        // Browse/keyword list: lift watchlist-flagged events to the top,
+        // whatever the sort mode, so a plate the user is watching for is the
+        // first thing they see.
+        return floatWatchlistMatches(applyBehaviorFilter(base))
+    }
+
+    /// Behavior filter runs in memory, not in the @Query #Predicate — adding
+    /// an eighth clause there pushed the macro expansion past the type-checker's
+    /// limit. Exact element match, applied to AI results and keyword results
+    /// alike.
+    private func applyBehaviorFilter(_ events: [Event]) -> [Event] {
         let behaviorFilter = filterState.behaviorFilter
-        guard behaviorFilter != "all" else { return base }
-        return base.filter { $0.behaviorList.contains(behaviorFilter) }
+        guard behaviorFilter != "all" else { return events }
+        return events.filter { $0.behaviorList.contains(behaviorFilter) }
+    }
+
+    /// Stable partition that lifts watchlist-flagged events above the rest
+    /// while preserving the current sort order within each group.
+    private func floatWatchlistMatches(_ events: [Event]) -> [Event] {
+        let matched = events.filter { $0.matchesWatchlist }
+        guard !matched.isEmpty, matched.count < events.count else { return events }
+        return matched + events.filter { !$0.matchesWatchlist }
     }
 
     private var hasAnyEvents: Bool { !anyEvent.isEmpty }

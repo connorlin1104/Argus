@@ -115,6 +115,11 @@ struct MainView: View {
             // unreachable footage), and summarize events that never got one.
             ImportFollowUpScheduler.shared.resumeUnfinishedAnalysis(modelContext: modelContext)
             ImportFollowUpScheduler.shared.backfillSummaries(modelContext: modelContext)
+            // Keep the cached watchlist-match flags fresh for the Events-list
+            // float: an upgraded library has them all false, and plate text or
+            // the watchlist may have changed since last launch. Silent — no
+            // notification for matches the user has already seen.
+            ImportFollowUpScheduler.reconcileWatchlistFlags(modelContext: modelContext)
             WeeklyDigestScheduler.reschedule(modelContext: modelContext)
             if !didBackfillKeptOnDevice {
                 EventFootageKeeper.backfillKeptFlags(modelContext: modelContext)

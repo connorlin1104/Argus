@@ -57,6 +57,9 @@ struct WatchlistSection: View {
             Spacer()
             Button(role: .destructive) {
                 modelContext.delete(entry)
+                // Un-flag events that only matched the removed plate so they
+                // stop floating to the top of the Events list.
+                ImportFollowUpScheduler.reconcileWatchlistFlags(modelContext: modelContext)
             } label: {
                 Image(systemName: "trash")
             }
