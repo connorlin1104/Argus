@@ -328,6 +328,32 @@ one-line result: "1 clip flagged" / "nothing notable." Compute from the pass's
 new/updated events.
 
 ### 5E-3 — Analysis throughput (low)
+**Status: instrumented — measuring before optimizing.** Added near-zero-overhead
+per-stage timing to `DetectionEngine.runDetections` (`isProfilingEnabled`, on by
+default). Each scanned clip logs one greppable `SCAN-PROFILE` line splitting
+total into **decode** (copyNextSampleBuffer, paid on every frame since we decode
+all and sample 1 in 5) vs **Vision**, with Vision bucketed into frames that run
+OCR vs not — so the OCR surcharge falls out as the per-frame gap between buckets.
+No detection behavior changed. NEXT: run a real library scan, read the split,
+then pick the lever from the numbers.
+
+Deliberately did **not** ship a speculative optimization — each candidate is
+risky on this correctness-sensitive, night-security hot path:
+- **Skip fully-dark frames** would drop detections exactly when they matter most
+  (someone approaching the car at night, lit only dimly). Needs validation that a
+  luma gate never suppresses a real approach before it can ship.
+- **Raise stride on far/empty clips** risks missing a late-appearing person; a
+  clip isn't known-empty until scanned.
+- **Parallelize decode** past the current 2-wide bulk window needs thermal
+  measurement on iPhone; on macOS it's likely a safe win (not thermally capped)
+  but the right value still wants the profile numbers.
+
+Hypothesis from static reading (to confirm with the log): OCR (`VNRecognizeTextRequest`
+`.accurate`) is the per-frame hot spot (already strided to 1/3), but full-clip
+**decode** may rival it since every frame is decoded to use every 5th — if so the
+lever is reader-level striding, not Vision. The `SCAN-PROFILE` decode-vs-vision
+split settles it.
+
 1,947 clips in 6h37m. Candidate: parallelize decode, raise frame-sample stride
 for far/empty clips, skip fully-dark frames. Measure before optimizing.
 

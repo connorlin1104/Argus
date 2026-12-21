@@ -41,6 +41,13 @@ enum DetectionEngine {
     /// unreadable in the sampled frames.
     private static let maxDecodeDimension: CGFloat = 1920
 
+    /// 5E-3 throughput profiling: logs a one-line per-clip breakdown (decode
+    /// vs Vision vs the OCR surcharge) so a real library scan shows where the
+    /// ~12 s/clip actually goes before we optimize anything. Console only,
+    /// invisible to users, a handful of clock reads per frame. Flip to false
+    /// to silence the log.
+    private static let isProfilingEnabled = true
+
     /// Walks a video, runs Vision requests every 5th frame, and returns
     /// every detection it finds (humans, vehicles, license plates) plus
     /// the carried-object / companion context seen alongside people.
@@ -78,6 +85,13 @@ enum DetectionEngine {
         var contextCounts: [String: Int] = [:]
         var frameCount = 0
         var sampledCount = 0
+        // 5E-3 per-stage wall-clock. `decodeSeconds` is paid on every frame
+        // (copyNextSampleBuffer decodes all of them even though we sample 1 in
+        // 5); Vision is split into frames that run OCR vs not, so the OCR
+        // surcharge falls out as the per-frame delta between the two buckets.
+        var decodeSeconds = 0.0
+        var visionSecondsText = 0.0, visionFramesText = 0
+        var visionSecondsNoText = 0.0, visionFramesNoText = 0
         // TUNING: any of these labels reported by Vision counts as a vehicle.
         let vehicleLabels: Set<String> = [
             "car", "truck", "automobile", "vehicle", "van", "suv",
@@ -89,6 +103,7 @@ enum DetectionEngine {
         // loop has no await for the runtime to drain at — without the pool
         // they piled up for the whole clip (gigabytes), which iOS answered
         // by killing the app a few clips into a batch scan.
+        let loopStart = CFAbsoluteTimeGetCurrent()
         while true {
             // Cancel button: stop decoding now. Reported as interrupted so
             // the partial result is never saved as a finished scan.
@@ -97,23 +112,31 @@ enum DetectionEngine {
                 return ClipScanResult(detections: [], humanContext: [], decodeInterrupted: true)
             }
             let finished = autoreleasepool { () -> Bool in
-                guard let sample = output.copyNextSampleBuffer() else { return true }
+                let decodeStart = CFAbsoluteTimeGetCurrent()
+                let sample = output.copyNextSampleBuffer()
+                decodeSeconds += CFAbsoluteTimeGetCurrent() - decodeStart
+                guard let sample else { return true }
                 // TUNING: change "% 5" to scan more or fewer frames.
                 if frameCount % 5 == 0, let pixelBuffer = CMSampleBufferGetImageBuffer(sample) {
                     let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))
                     let timestampMs = Int(pts * 1000)
 
+                    // TUNING: accurate text recognition dominates scan time,
+                    // and a readable plate stays on screen for seconds — OCR
+                    // every 3rd sampled frame (~every 15th frame) instead of
+                    // all of them. Roughly halves per-clip scan time.
+                    let includeText = sampledCount % 3 == 0
+                    let visionStart = CFAbsoluteTimeGetCurrent()
                     let frame = analyzeFrame(
                         pixelBuffer: pixelBuffer,
                         timestampMs: timestampMs,
                         vfovDegrees: vfovDegrees,
                         vehicleLabels: vehicleLabels,
-                        // TUNING: accurate text recognition dominates scan time,
-                        // and a readable plate stays on screen for seconds — OCR
-                        // every 3rd sampled frame (~every 15th frame) instead of
-                        // all of them. Roughly halves per-clip scan time.
-                        includeText: sampledCount % 3 == 0
+                        includeText: includeText
                     )
+                    let visionDelta = CFAbsoluteTimeGetCurrent() - visionStart
+                    if includeText { visionSecondsText += visionDelta; visionFramesText += 1 }
+                    else { visionSecondsNoText += visionDelta; visionFramesNoText += 1 }
                     detections.append(contentsOf: frame.detections)
                     for phrase in frame.contextPhrases {
                         contextCounts[phrase, default: 0] += 1
@@ -145,7 +168,35 @@ enum DetectionEngine {
             .sorted { $0.value > $1.value }
             .prefix(4)
             .map(\.key)
+        if isProfilingEnabled {
+            logScanProfile(name: url.lastPathComponent,
+                           total: CFAbsoluteTimeGetCurrent() - loopStart,
+                           decode: decodeSeconds,
+                           visionText: visionSecondsText, framesText: visionFramesText,
+                           visionNoText: visionSecondsNoText, framesNoText: visionFramesNoText,
+                           frames: frameCount, sampled: sampledCount)
+        }
         return ClipScanResult(detections: detections, humanContext: Array(context))
+    }
+
+    /// One greppable line per scanned clip (prefix `SCAN-PROFILE`). `base` is
+    /// the human-rectangles + classify cost on frames without OCR; `+ocr` is
+    /// the same two plus text recognition — the per-frame gap between them is
+    /// the OCR surcharge, the prime suspect for the 5E-3 throughput work.
+    private static func logScanProfile(name: String, total: Double, decode: Double,
+                                       visionText: Double, framesText: Int,
+                                       visionNoText: Double, framesNoText: Int,
+                                       frames: Int, sampled: Int) {
+        func perFrame(_ seconds: Double, _ count: Int) -> String {
+            count > 0 ? String(format: "%.1fms/f", seconds / Double(count) * 1000) : "–"
+        }
+        print(String(format:
+            "SCAN-PROFILE %@: total %.1fs | decode %.1fs | vision %.1fs " +
+            "[base %d f=%.1fs %@, +ocr %d f=%.1fs %@] | frames %d sampled %d",
+            name, total, decode, visionText + visionNoText,
+            framesNoText, visionNoText, perFrame(visionNoText, framesNoText),
+            framesText, visionText, perFrame(visionText, framesText),
+            frames, sampled))
     }
 
     // MARK: - Human context labels
