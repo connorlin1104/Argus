@@ -266,6 +266,16 @@ on-device once: run "Save clips to folder…" and confirm the dated subfolder.
   — confirm on device before doing more.
 
 ### 5D-4 — Exit-event lag / over-scroll (low)
+**Status: investigated — skipped by decision.** Root cause is near-certain: the
+multi-cam player's `tearDown()` runs in `onDisappear`, and clearing `players`
+deallocates the whole `AVPlayer` → `AVPlayerItem` → `AVMutableComposition` +
+`videoComposition` graph synchronously on the main thread during the pop
+animation — that's the hitch. Connor's repro was a near-max library (extreme
+case), so it's not worth a speculative change to this correctness-sensitive file
+(carries the -12860 / security-scope fixes). Left as-is; revisit only if it shows
+up on normal libraries. Fix if ever needed: hand the drained players to a
+background queue so the graph releases off the main thread.
+
 Investigate the hitch leaving a detail view; possibly just teardown cost. Profile
 before changing anything.
 
@@ -274,6 +284,20 @@ before changing anything.
 ## 5E. Lower priority
 
 ### 5E-1 — Watchlist-add idempotency leak (correctness)
+**Status: done.** Root cause found by inspection: `VideoAnalysisRunner.apply`
+wrote `markersJSON = "[]"` for a zero-detection clip but only called
+`modelContext.save()` inside the plate / behavior / proximity branches — none of
+which a zero-detection clip trips. So the "[]" write relied on SwiftData
+autosave, and when autosave didn't flush before the app was killed the clip
+reverted to the default `markersJSON == ""`, matched the unscanned predicate, and
+re-queued every launch. Fix: collapsed the three per-branch saves into one
+unconditional save at the end of `apply`, so every scanned clip (empty or not)
+persists its scanned state immediately — and a multi-signal clip now saves once
+instead of three times. Regression test: `UnscannedClipPredicateTests` drives the
+exact unscanned predicate over a real store (scanned-empty excluded, truly
+unscanned included). VERIFY on-device once: scan, force-quit, relaunch, confirm
+zero-detection clips don't re-queue.
+
 Suspected: clips with zero detections re-queue forever. Investigation so far:
 `setMarkers([])` *should* write `"[]"` (VideoRecording.swift:68–75), and the
 "unscanned" predicate is `markersJSON == ""` (ImportFollowUpScheduler.swift:

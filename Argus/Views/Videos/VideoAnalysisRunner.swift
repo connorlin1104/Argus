@@ -216,7 +216,6 @@ enum VideoAnalysisRunner {
                                            inWindow: wideWindow,
                                            modelContext: modelContext) {
                 merge(plateReads: plateReads, into: existing)
-                do { try modelContext.save() } catch { print("save failed: \(error)") }
             }
         }
 
@@ -230,7 +229,6 @@ enum VideoAnalysisRunner {
                                           inWindow: coverWindow,
                                           modelContext: modelContext) {
                 merge(behaviors: behaviors, into: covered)
-                do { try modelContext.save() } catch { print("save failed: \(error)") }
             }
         }
 
@@ -307,8 +305,16 @@ enum VideoAnalysisRunner {
                 modelContext.insert(event)
                 EventProximityBackfill.refreshScalars(for: event, modelContext: modelContext)
             }
-            do { try modelContext.save() } catch { print("save failed: \(error)") }
         }
+
+        // Persist this clip's scanned state unconditionally. A zero-detection
+        // clip writes markersJSON = "[]" above but trips none of the branches
+        // that used to be the only savers, so it previously relied on autosave;
+        // when autosave didn't flush before the app was killed the clip came
+        // back as unscanned (markersJSON == "") and re-queued forever (5E-1).
+        // This single save also supersedes the per-branch saves above, so a
+        // multi-signal clip saves once instead of three times.
+        do { try modelContext.save() } catch { print("save failed: \(error)") }
     }
 
     /// TUNING: how far (seconds) around a clip's window an existing event's
