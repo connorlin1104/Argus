@@ -81,9 +81,13 @@ class VideoAnalyzer {
         let presenceSeconds = computePresenceSeconds(humans: humans)
         let meanMotion = computeMeanMotion(humans: humans)
         let touchedOwnCar = computeTouchedOwnCar(humans: humans, cameraID: cameraID)
+        // Proximity×dwell profile drives the activity score: it already folds
+        // "how close" and "how long" together over gap-bounded runs, so a
+        // distant-but-busy scene can't inflate the score the way raw presence
+        // and count used to.
+        let profile = ProximityProfile.make(detections: detections)
         let score = computeScore(
-            closestHuman: closestHuman,
-            presenceSeconds: presenceSeconds,
+            profile: profile,
             humanCount: humans.count,
             meanMotion: meanMotion,
             hasPlates: !plates.isEmpty
@@ -188,20 +192,32 @@ class VideoAnalyzer {
     }
 
     // TUNING: tweak weights here to change which signals push score higher.
-    private nonisolated static func computeScore(closestHuman: Double?,
-                                                 presenceSeconds: Double,
+    // The headline change for 1.4: presence and count no longer stand on their
+    // own — a far-off supermarket crowd used to clear "High activity" on dwell
+    // and detection count alone. Now the two proximity-aware terms carry 75% of
+    // the score, and both go to zero when nobody comes within ~4 m:
+    //   - peak closeness (maxSeverity) — did anyone actually get close, even
+    //     briefly;
+    //   - sustained closeness — seconds spent within the mid band or nearer,
+    //     from the dwell histogram, so distance gates dwell instead of raw
+    //     presence rewarding a long-but-distant scene.
+    private nonisolated static func computeScore(profile: ProximityProfile,
                                                  humanCount: Int,
                                                  meanMotion: Double,
                                                  hasPlates: Bool) -> Double {
+        // Seconds spent within ~4 m (contact + near + mid bands). A crowd that
+        // stays beyond 4 m contributes nothing here.
+        let closeDwell = (profile.dwellByBand[.contact] ?? 0)
+                       + (profile.dwellByBand[.near] ?? 0)
+                       + (profile.dwellByBand[.mid] ?? 0)
         var score: Double = 0
-        if let d = closestHuman {
-            // closer = higher; 1m ≈ 1.0
-            score += max(0, min(1.0, 3.0 / max(d, 0.5))) * 0.45
-        }
-        score += min(1.0, presenceSeconds / 15.0) * 0.30          // 15s of presence saturates
-        score += min(1.0, Double(humanCount) / 60.0) * 0.10       // many detections
+        // TUNING: peak proximity — someone got close at all. 0.5 m saturates.
+        score += profile.maxSeverity * 0.45
+        // TUNING: sustained proximity — 8 s within ~4 m saturates.
+        score += min(1.0, closeDwell / 8.0) * 0.30
         score += min(1.0, meanMotion * 5.0) * 0.10                // active movement bonus
-        score += hasPlates ? 0.05 : 0                              // any plate spotted
+        score += min(1.0, Double(humanCount) / 60.0) * 0.10       // many detections
+        score += hasPlates ? 0.05 : 0                             // any plate spotted
         return score
     }
 

@@ -88,8 +88,9 @@ extension SyncedMultiCamPlayerView {
                     ForEach(allMarkers, id: \.self) { marker in
                         let fraction = totalDuration > 0 ? marker.eventSeconds / totalDuration : 0
                         Rectangle()
-                            // COLOR: marker tick color depends on kind
-                            .fill(markerColor(marker.kind))
+                            // COLOR: tick color by kind; human ticks fade with
+                            // distance (see markerColor severity).
+                            .fill(markerColor(marker.kind, severity: marker.severity))
                             // LAYOUT: marker tick width/height
                             .frame(width: 2, height: 8)
                             .offset(x: CGFloat(fraction) * geo.size.width, y: -2)
@@ -159,6 +160,12 @@ extension SyncedMultiCamPlayerView {
     struct EventMarker: Hashable {
         let kind: String
         let eventSeconds: Double
+        /// Proximity severity 0…1 for human ticks, from the marker's distance
+        /// (ProximityProfile.severity). Drives tick intensity so a distant
+        /// pedestrian reads faint and someone at the car reads vivid. 1 for
+        /// vehicle/plate ticks and for legacy human markers that carry no
+        /// distance — those keep full intensity rather than vanishing.
+        var severity: Double = 1.0
     }
 
     /// All detection markers across the loaded camera tracks, mapped to global
@@ -191,9 +198,14 @@ extension SyncedMultiCamPlayerView {
                     // the plate first became readable.
                     if isSameRun { continue }
                 }
+                // Only human ticks carry proximity; vehicle/plate stay full.
+                let severity: Double = (m.kind == "human")
+                    ? m.d.map { ProximityProfile.severity(forMeters: Double($0)) } ?? 1.0
+                    : 1.0
                 out.append(EventMarker(
                     kind: m.kind,
-                    eventSeconds: offset + Double(m.timestampMs) / 1000.0
+                    eventSeconds: offset + Double(m.timestampMs) / 1000.0,
+                    severity: severity
                 ))
             }
         }
@@ -204,10 +216,18 @@ extension SyncedMultiCamPlayerView {
         return out.filter { seen.insert($0).inserted }
     }
 
-    /// COLOR: marker tick color per detection kind.
-    func markerColor(_ kind: String) -> Color {
+    /// COLOR: marker tick color per detection kind. Human ticks keep the red
+    /// hue but scale opacity by proximity severity, so a distant pedestrian is
+    /// pale and someone at the car is vivid. `severity` is ignored for other
+    /// kinds.
+    func markerColor(_ kind: String, severity: Double = 1.0) -> Color {
         switch kind {
-        case "human": return .red
+        case "human":
+            // TUNING: faintest a close-enough-to-log tick ever gets. Keeps a
+            // distant pedestrian visible without competing with a close one.
+            let floor = 0.35
+            let intensity = floor + (1.0 - floor) * max(0.0, min(1.0, severity))
+            return Color.red.opacity(intensity)
         case "vehicle": return .purple
         case "licensePlate": return .blue
         default: return .yellow

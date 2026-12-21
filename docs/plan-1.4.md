@@ -100,6 +100,14 @@ cross vs graze the band.
 
 ### 5B-3 — Scrubber color + High Activity re-score
 
+**Status: done (new scans).** Scrubber human ticks now fade with distance
+(markerColor severity, from the marker's `d` via ProximityProfile.severity).
+computeScore rebuilt on the proximity×dwell profile: peak closeness (0.45) +
+sustained closeness within ~4 m (0.30) carry the score, so a distant-but-busy
+lot no longer clears High on presence+count. Covered by ActivityScoreTests. The
+persisted `interestingnessScore` on *existing* events still needs the 5B-4
+backfill to pick up the new math; new scans get it immediately.
+
 - **Scrubber** (SyncedMultiCamPlayerView+Controls.swift:158–215): today ticks
   are colored by kind only (human=red, vehicle=purple, plate=blue). Add a
   proximity-driven intensity: human ticks scale from pale→saturated red by the
