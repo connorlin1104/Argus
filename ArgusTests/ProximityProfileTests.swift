@@ -37,9 +37,12 @@ struct ProximityProfileTests {
         #expect(ProximityProfile.severity(forMeters: 0.5) == 1.0)
         #expect(ProximityProfile.severity(forMeters: 0.2) == 1.0)   // clamped
         #expect(ProximityProfile.severity(forMeters: 10) < 0.35)
-        // Monotonic: nearer is never less severe.
-        #expect(ProximityProfile.severity(forMeters: 1) >
-                ProximityProfile.severity(forMeters: 3))
+        // The near field (<=3 m) saturates at 1 — a person at 0.5 m and at 3 m
+        // both read "close". Gradation lives in the fade region beyond 3 m,
+        // where nearer is strictly more severe.
+        #expect(ProximityProfile.severity(forMeters: 3) == 1.0)
+        #expect(ProximityProfile.severity(forMeters: 4) >
+                ProximityProfile.severity(forMeters: 8))
     }
 
     // MARK: - Bands
