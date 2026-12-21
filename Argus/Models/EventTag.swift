@@ -35,8 +35,13 @@ enum EventTag: String, CaseIterable, Sendable {
 /// Classify a summary into a coarse behavioral tag.
 /// TUNING: tweak the thresholds below to change how events get tagged.
 func classifyEventTag(_ s: DetectionSummary) -> EventTag {
-    // TUNING: "touched" — under 1.5m and present for at least 3s.
-    if let dist = s.closestHumanMeters, dist < 1.5, s.humanPresenceSeconds > 3 {
+    // TUNING: "touched" — the person actually reached our car's body (feet in
+    // the camera's own-car contact zone while within touch distance; see
+    // TeslaCamera.bboxReachesOwnCar) AND stayed at least 3s. The old rule keyed
+    // off `closestHumanMeters < 1.5` alone, which is distance-from-camera, so it
+    // fired on anyone close to the lens — including people at a neighboring
+    // parked car. `touchedOwnCar` is the discriminator that rule lacked.
+    if s.touchedOwnCar, s.humanPresenceSeconds > 3 {
         return .touched
     }
     // TUNING: "lingered" — 10+ seconds of continuous human presence.

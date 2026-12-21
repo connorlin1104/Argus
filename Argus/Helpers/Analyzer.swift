@@ -66,7 +66,12 @@ class VideoAnalyzer {
     // MARK: - Summarization
 
     /// Rolls a Detection array up into a single summary + interestingness score.
-    nonisolated static func summarize(detections: [Detection]) -> DetectionSummary {
+    /// `cameraID` is the clip's camera, needed to tell whether a close person
+    /// actually reached *our* car (the own-car contact zone) versus merely came
+    /// close to the lens. Defaults to nil for callers/tests without a camera —
+    /// those report no touch rather than guessing.
+    nonisolated static func summarize(detections: [Detection],
+                                      cameraID: String? = nil) -> DetectionSummary {
         let humans = detections.filter { $0.kind == .human }
                                .sorted(by: { $0.timestampMs < $1.timestampMs })
         let vehicles = detections.filter { $0.kind == .vehicle }
@@ -75,6 +80,7 @@ class VideoAnalyzer {
         let closestHuman = humans.compactMap { $0.estimatedDistanceMeters }.min()
         let presenceSeconds = computePresenceSeconds(humans: humans)
         let meanMotion = computeMeanMotion(humans: humans)
+        let touchedOwnCar = computeTouchedOwnCar(humans: humans, cameraID: cameraID)
         let score = computeScore(
             closestHuman: closestHuman,
             presenceSeconds: presenceSeconds,
@@ -88,11 +94,33 @@ class VideoAnalyzer {
             vehicleCount: vehicles.count,
             plateCount: plates.count,
             closestHumanMeters: closestHuman,
+            touchedOwnCar: touchedOwnCar,
             humanPresenceSeconds: presenceSeconds,
             meanHumanMotion: meanMotion,
             score: score,
             firstPlateText: verifiedPlateReads(in: detections).first
         )
+    }
+
+    /// True when a person reached our car's body: feet inside the camera's
+    /// own-car contact zone (TeslaCamera.bboxReachesOwnCar) AND within touch
+    /// distance, for at least a couple of sampled frames. Both gates plus the
+    /// sustained-count make this conservative — a one-frame bbox jitter over
+    /// the hood, or a close pass off to the side next to another car, won't
+    /// trip it. Nil camera (unknown lens) can never touch.
+    private nonisolated static func computeTouchedOwnCar(humans: [Detection],
+                                                         cameraID: String?) -> Bool {
+        guard let cameraID else { return false }
+        // TUNING: both gates — distance (shared with the behavior rules) and
+        // the contact zone — plus this many frames of agreement before a touch
+        // is claimed. Raise the count to be stricter.
+        let touchRange = BehaviorClassifier.touchRangeMeters
+        let requiredSamples = 2
+        let reaching = humans.filter { d in
+            guard let dist = d.estimatedDistanceMeters, dist <= touchRange else { return false }
+            return TeslaCamera.bboxReachesOwnCar(d.bbox, cameraID: cameraID)
+        }
+        return reaching.count >= requiredSamples
     }
 
     /// Plate reads verified by cross-frame consensus: the same normalized

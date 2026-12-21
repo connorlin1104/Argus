@@ -50,6 +50,57 @@ enum TeslaCamera {
         default:               return ""
         }
     }
+
+    // MARK: - Own-car contact zone (tier 5B "Touched" rework)
+
+    /// Normalized region of a camera's frame (Vision convention: origin
+    /// lower-left, [0,1]) occupied by *our own* car's body, plus a small
+    /// approach buffer. A person standing at our car has their feet inside
+    /// this region; a person merely close to the lens next to a *neighboring*
+    /// parked car does not. This is the discriminator the old `d < 1.5 m` tag
+    /// rule lacked — distance is distance-from-camera, so it fired on anyone
+    /// close, regardless of whether they were near *us*.
+    ///
+    /// In each exterior camera our car's body sits low in the frame (the hood
+    /// in front, the trunk/bumper in back, the flank in the repeaters), so the
+    /// zones are center-weighted bottom bands. Returns nil for cameras we don't
+    /// recognize, so an unknown camera never claims a touch.
+    ///
+    /// TUNING: conservative placeholders — biased toward MISSING a touch rather
+    /// than false-firing (an over-eager "Touched" claim is the worse error).
+    /// Measure these against real footage per camera and widen/raise a band if
+    /// genuine touches are being missed. Coordinates are fractions of the frame:
+    /// `y: 0` is the bottom edge, `height` reaches up from there; `x: 0.15,
+    /// width: 0.70` keeps the center 70% and drops the far-left/right edges
+    /// where an adjacent car's visitor would stand.
+    static func ownCarContactZone(for cameraID: String) -> CGRect? {
+        switch canonical(cameraID) {
+        case "front":
+            // Hood fills the bottom-center; someone at the front bumper.
+            return CGRect(x: 0.15, y: 0.0, width: 0.70, height: 0.30)
+        case "back":
+            // Trunk / rear bumper fills the bottom-center.
+            return CGRect(x: 0.15, y: 0.0, width: 0.70, height: 0.30)
+        case "left_repeater", "right_repeater":
+            // The repeater looks back along our flank; our body runs low across
+            // the frame, so the band is a touch wider and lower.
+            return CGRect(x: 0.10, y: 0.0, width: 0.80, height: 0.28)
+        default:
+            return nil
+        }
+    }
+
+    /// Whether a human bounding box reaches our car's contact zone. Tests the
+    /// bbox's bottom-center — the person's feet / nearest ground contact —
+    /// because that is what lands on our car's body when they're adjacent to
+    /// it; a tall person leaning over the hood still has feet in the zone.
+    /// `bbox` is normalized, Vision lower-left origin. Returns false for any
+    /// camera without a known zone.
+    static func bboxReachesOwnCar(_ bbox: CGRect, cameraID: String) -> Bool {
+        guard let zone = ownCarContactZone(for: cameraID) else { return false }
+        let foot = CGPoint(x: bbox.midX, y: bbox.minY)
+        return zone.contains(foot)
+    }
 }
 
 // MARK: - Footage aspect ratio

@@ -46,6 +46,13 @@ struct DetectionSummary: Sendable {
     let plateCount: Int
     /// Closest a human came to the camera (m). Nil if no humans.
     let closestHumanMeters: Double?
+    /// Whether a person actually reached *our* car's body — feet inside the
+    /// camera's own-car contact zone while within touch distance, for enough
+    /// sampled frames to be sustained. Distinguishes "at our car" from merely
+    /// "close to the lens" (which also fires next to a neighboring parked car).
+    /// Drives the "Touched" tag. Defaults false so a summary built without a
+    /// camera ID (and the test fixtures) never claims a touch.
+    var touchedOwnCar: Bool = false
     /// Wall-clock seconds humans were continuously on-screen.
     let humanPresenceSeconds: Double
     /// Average per-frame movement of the human bbox center, normalized.

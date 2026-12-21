@@ -174,7 +174,7 @@ enum VideoAnalysisRunner {
         modelContext: ModelContext
     ) async {
         let detections = scan.detections
-        let summary = VideoAnalyzer.summarize(detections: detections)
+        let summary = VideoAnalyzer.summarize(detections: detections, cameraID: video.camera)
         let tag = classifyEventTag(summary)
         let behaviors = BehaviorClassifier.classify(detections: detections)
         // The stored start time and camera, not a re-parse of the filename:
