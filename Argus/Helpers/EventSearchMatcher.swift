@@ -36,11 +36,28 @@ enum EventSearchMatcher {
         }
     }
 
+    /// Hidden, fact-derived search aliases for a confirmed car-contact event.
+    /// The `touched` tag means a person reached our car's body (5B-2's
+    /// perimeter crossing). The AI summary is forbidden from saying "touch" or
+    /// "contact" (EventSummarizer's no-invented-actions rule), so a collision
+    /// clip is otherwise unsearchable by meaning — "lady hit our car" matched
+    /// nothing. These words are derived from the geometric crossing, not model
+    /// narration, and are folded into the haystack only: never shown to the
+    /// user. Mirrors EventNLSearcher.SearchTag.contact.
+    static let contactSearchAliases =
+        "contact collision impact hit struck bumped scratched"
+
+    /// True when the event is a confirmed contact with our car (the touched
+    /// tag), i.e. 5B-2 recorded a perimeter crossing.
+    static func isCarContact(_ event: Event) -> Bool {
+        event.tag == EventTag.touched.rawValue
+    }
+
     /// All searchable text fields, lowercased and deduplicated. Order doesn't
     /// matter — we only test `contains` on each token. Internal because
     /// EventNLSearcher scores candidates against the same field list.
     static func haystack(for event: Event) -> [String] {
-        let fields: [String] = [
+        var fields: [String] = [
             event.city, event.reason, event.zone, event.summary, event.address,
             event.tag, event.camera, event.notes, event.customName, event.plateText,
             // Behaviors twice: raw values ("walkedby paced") plus their labels
@@ -49,6 +66,9 @@ enum EventSearchMatcher {
             event.behaviorList.compactMap { EventBehavior(rawValue: $0)?.label }
                 .joined(separator: " ")
         ]
+        // A real car contact gets collision-family search words it can never
+        // earn from its (touch-forbidden) summary.
+        if isCarContact(event) { fields.append(contactSearchAliases) }
         return fields.filter { !$0.isEmpty }.map { $0.lowercased() }
     }
 

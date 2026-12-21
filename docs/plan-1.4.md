@@ -143,6 +143,17 @@ by `EventProximityBackfillTests`.
 
 ### 5B-5 — Contact/collision search recall
 
+**Status: done.** `SearchTag` gained a `contact` case; `generatePlan` teaches
+the model to emit it for hit/struck/bumped/collision queries and translates it
+to the stored `touched` tag (`storedTag(forSearchTag:)`), also seeding a
+`contact` term so the alias scores. `EventSearchMatcher.haystack` folds a hidden,
+fact-derived alias (`contactSearchAliases` = "contact collision impact hit struck
+bumped scratched") into a touched event's searchable text — never into the
+summary, so the no-invented-actions rule stays intact. Works on both the AI-on
+(term + tag bonus + anchoring) and AI-off (literal matcher) paths. Covered by
+`ContactSearchTests`. Still TODO: verify against the real "lady hit our car" clip
+on re-import. Keys off the `touched` tag as the contact signal (5B-2's output).
+
 Root cause (confirmed): "Touched" is a tag, but the tag is deliberately excluded
 from the AI summary text (EventSummarizer.swift:230–233), the summary prompt
 *forbids* the word "touch/contact" (135–139), and `SearchTag` has no

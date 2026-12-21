@@ -87,6 +87,15 @@ enum EventNLSearcher {
 
     static var isAvailable: Bool { EventSummarizer.isAvailable }
 
+    /// Translate a model SearchTag name to the stored `Event.tag` it scores
+    /// against. `contact` is a query-side concept (hit / struck / collision);
+    /// the stored tag for a real car contact is `touched` (5B-2), so map it
+    /// through — otherwise a collision query's tag bonus and anchoring would
+    /// never land on the events that actually matched.
+    static func storedTag(forSearchTag name: String) -> String {
+        name == "contact" ? EventTag.touched.rawValue : name
+    }
+
     /// Search-worded availability copy (EventSummarizer's own strings talk
     /// about generating summaries). The availability LOGIC stays there.
     static var unavailabilityExplanation: String? {
@@ -349,6 +358,10 @@ extension EventNLSearcher {
         // Movement patterns — spellings must stay EventBehavior raw values,
         // since score() matches them against Candidate.behaviors.
         case walkedBy, inspected, paced, returned
+        // Collision concept: hit / struck / bumped the car. Maps to the stored
+        // `touched` tag via storedTag(forSearchTag:); the haystack carries the
+        // matching alias words (EventSearchMatcher.contactSearchAliases).
+        case contact
     }
 
     @Generable(description: "A part of the day")
@@ -372,7 +385,9 @@ extension EventNLSearcher {
             near a parked car by its Front, Rear, Left, and Right cameras. \
             Events may carry movement-pattern tags: walkedBy means passed \
             without stopping, inspected means came close and paused, paced \
-            means back and forth, returned means left and came back. \
+            means back and forth, returned means left and came back. Use the \
+            contact tag when the query is about someone or something hitting, \
+            striking, bumping, scratching, or colliding with the car. \
             Extract only what the query states — never invent a timeframe, \
             tag, or time of day the query doesn't mention.
             """)
@@ -389,7 +404,14 @@ extension EventNLSearcher {
             if let daysBack = generated.daysBack {
                 plan.daysBack = min(max(daysBack, 1), 365)
             }
-            plan.tags = generated.tags.map { String(describing: $0) }
+            let rawTags = generated.tags.map { String(describing: $0) }
+            plan.tags = rawTags.map(storedTag(forSearchTag:))
+            // A collision query maps to the touched tag; also seed "contact"
+            // as a term so the haystack alias scores even if the model put no
+            // collision word in searchTerms.
+            if rawTags.contains("contact"), !plan.terms.contains("contact") {
+                plan.terms.append("contact")
+            }
             plan.timeOfDay = generated.timeOfDay
                 .flatMap { TimeOfDay(rawValue: String(describing: $0)) }
             return plan
