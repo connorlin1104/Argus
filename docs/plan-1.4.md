@@ -121,6 +121,17 @@ backfill to pick up the new math; new scans get it immediately.
 
 ### 5B-4 — Backfill + cached event scalars
 
+**Status: done.** `Event` gained `proximityWeight` + `closestApproachMeters`
+(additive `Double` defaults, `-1`/`EventProximityBackfill.noApproach` = no
+measured approach). New helper `EventProximityBackfill` folds an event's clips'
+markers through `ProximityProfile` — reconstructing `Detection`s so the existing
+`summarize`/`computeScore`/`classifyEventTag` path runs over stored data, with
+no re-decode. Scans refresh the scalars inline (`VideoAnalysisRunner.apply →
+refreshScalars`); a versioned one-shot launch pass (`proximityBackfillVersion`
+in MainView, yields between events) re-scores + re-tags legacy events and caches
+their scalars. Footage-less and still-pending events are left untouched. Covered
+by `EventProximityBackfillTests`.
+
 - Add two cached `Double` fields to `Event`: `proximityWeight` and
   `closestApproachMeters` (SwiftData default-valued, so migration is additive and
   lossless). They exist for fast list sort/filter and search; the source of

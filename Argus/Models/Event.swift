@@ -22,6 +22,21 @@ final class Event {
     /// Composite interestingness score (0..1+). Higher = more notable.
     var interestingnessScore: Double = 0
 
+    /// Cached proximity×dwell weight (severity-seconds) folded across this
+    /// event's clips, for fast list sort/filter without re-reading markers.
+    /// The markers stay the source of truth; this is recomputed by
+    /// EventProximityBackfill (one-time launch pass for legacy events) and by
+    /// the scan when a clip is applied. 0 means no one came close (or, for a
+    /// pre-1.4 event, not yet backfilled).
+    var proximityWeight: Double = 0
+
+    /// Cached nearest human approach, meters, across this event's clips.
+    /// Negative (EventProximityBackfill.noApproach) means no human with a
+    /// measured distance was recorded — legacy position-less markers, no
+    /// humans, or not yet backfilled. Additive SwiftData default so migration
+    /// is lossless.
+    var closestApproachMeters: Double = -1
+
     /// One of: "touched", "lingered", "approached", "passing", "vehicle", "noise", "unknown".
     var tag: String = "unknown"
 

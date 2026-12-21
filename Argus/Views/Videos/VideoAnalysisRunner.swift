@@ -265,6 +265,9 @@ enum VideoAnalysisRunner {
                         videos: [video]
                     )
                 }
+                // Cache the proximity scalars from every clip now covering the
+                // event (this one included), for fast list sort/filter.
+                EventProximityBackfill.refreshScalars(for: existing, modelContext: modelContext)
             } else if existingEvent(
                 inWindow: startTime.addingTimeInterval(-incidentWindowSeconds)...video.endTime.addingTimeInterval(incidentWindowSeconds),
                 modelContext: modelContext
@@ -302,6 +305,7 @@ enum VideoAnalysisRunner {
                     )
                 }
                 modelContext.insert(event)
+                EventProximityBackfill.refreshScalars(for: event, modelContext: modelContext)
             }
             do { try modelContext.save() } catch { print("save failed: \(error)") }
         }

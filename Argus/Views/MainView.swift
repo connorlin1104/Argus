@@ -35,6 +35,11 @@ struct MainView: View {
     /// restamp to reach existing events.
     @AppStorage("tripGroupingVersion") private var tripGroupingVersion = 0
 
+    /// Proximity-scalar / re-score version this library was last folded with.
+    /// Pre-1.4 events scored on the old presence+count math and carry no cached
+    /// proximity scalars; a one-shot pass folds their markers to catch them up.
+    @AppStorage("proximityBackfillVersion") private var proximityBackfillVersion = 0
+
     var body: some View {
         // UI: root TabView holding the four primary tabs.
         // TEXT: change labels here to rename the tabs site-wide.
@@ -120,6 +125,17 @@ struct MainView: View {
                 TripGrouper.regroup(events: allEvents)
                 try? modelContext.save()
                 tripGroupingVersion = TripGrouper.groupingVersion
+            }
+            // One-shot: fold legacy events' markers into the cached proximity
+            // scalars and re-score/re-tag them with the 5B-3 math. Off the
+            // first frame — yields between events — so a big library can't
+            // hitch launch.
+            if proximityBackfillVersion < EventProximityBackfill.version {
+                let stampVersion = EventProximityBackfill.version
+                Task { @MainActor in
+                    await EventProximityBackfill.backfillAll(modelContext: modelContext)
+                    proximityBackfillVersion = stampVersion
+                }
             }
             // Never sweep while an import is copying — its files aren't
             // referenced by saved records yet (onAppear can re-fire when a
