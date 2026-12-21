@@ -33,7 +33,18 @@ struct VideoListView: View {
     /// captured on tap so the alert title can say how many would go.
     @State private var showTrimConfirmation = false
     @State private var trimCount = 0
+    /// UI: newest-day-first (default) vs oldest-first grouping (5D-2).
+    @State private var sortNewestFirst = true
+    /// UI: date-jump popover state and its picked day (5D-2).
+    @State private var showDateJump = false
+    @State private var jumpDate = Date()
+    /// Day group a jump (event reveal or the date picker) asked to scroll to.
+    /// Consumed by the ScrollViewReader, then cleared.
+    @State private var scrollTarget: Date?
     var eventTime: Date?
+    /// NAV: set when an event detail jumps here via "Show in Videos" (5D-2).
+    /// Optional so the event-scoped list and previews still build without it.
+    @Environment(VideosTabRouter.self) private var videosRouter: VideosTabRouter?
 
     @Query(sort: [SortDescriptor(\VideoRecording.startTime, order: .reverse)])
     var videos: [VideoRecording]
@@ -105,6 +116,14 @@ struct VideoListView: View {
             }
         }
         .animation(.easeInOut(duration: 0.15), value: playingVideo)
+        // NAV: an event asked to be revealed here (5D-2). Only the full Videos
+        // tab (eventTime == nil) honors it; scroll to the nearest day group
+        // and clear the request so it fires once.
+        .onChange(of: videosRouter?.revealDay) { _, day in
+            guard eventTime == nil, let day else { return }
+            scrollTarget = nearestDay(to: day)
+            videosRouter?.revealDay = nil
+        }
         #if os(iOS)
         // LAYOUT: hide the tab bar while the popup card is up in landscape so
         // the video isn't fighting the tab strip for screen space.
@@ -212,22 +231,36 @@ struct VideoListView: View {
     }
 
     /// UI: grouped list by date. Each row's whole area is the tap target —
-    /// matches the events-list interaction model.
+    /// matches the events-list interaction model. Wrapped in a ScrollViewReader
+    /// so an event reveal or the date picker can scroll to a day group (5D-2);
+    /// each Section is keyed by its day so `scrollTo(day)` lands on it.
     private var list: some View {
-        List {
-            Section {
-                ForEach(grouped, id: \.key) { group in
-                    Section(header: Text(group.key)) {
-                        ForEach(group.value) { video in
+        ScrollViewReader { proxy in
+            List {
+                ForEach(grouped) { group in
+                    Section(header: Text(group.label)) {
+                        ForEach(group.videos) { video in
                             VideoRow(video: video)
                                 .contentShape(Rectangle())
                                 .onTapGesture { playingVideo = video }
                         }
                     }
+                    .id(group.day)
+                }
+            }
+            .listStyle(.inset)
+            // A jump arrives from the Videos tab switch (event reveal) or the
+            // date picker. Defer the scroll a beat so a just-switched tab has
+            // laid out before scrollTo runs, otherwise it's a no-op.
+            .onChange(of: scrollTarget) { _, target in
+                guard let target else { return }
+                Task {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    withAnimation { proxy.scrollTo(target, anchor: .top) }
+                    scrollTarget = nil
                 }
             }
         }
-        .listStyle(.inset)
     }
 
     // MARK: - Toolbar
@@ -269,25 +302,90 @@ struct VideoListView: View {
                 .disabled(videos.isEmpty || videoAnalyzer.isAnalyzing)
                 .help("Removes clips that aren't part of any event. Events keep all their clips, and files on your drive are untouched.")
             }
+            // MENU: newest- vs oldest-first day grouping (5D-2).
+            ToolbarItem {
+                Menu {
+                    Picker("Sort", selection: $sortNewestFirst) {
+                        Label("Newest first", systemImage: "arrow.down").tag(true)
+                        Label("Oldest first", systemImage: "arrow.up").tag(false)
+                    }
+                } label: {
+                    Label("Sort", systemImage: "arrow.up.arrow.down")
+                }
+                .disabled(videos.isEmpty)
+                .help("Order the day groups newest or oldest first.")
+            }
+            // BUTTON: jump to a date — scrolls to the nearest day group (5D-2).
+            ToolbarItem {
+                Button {
+                    showDateJump = true
+                } label: {
+                    Label("Jump to date", systemImage: "calendar")
+                }
+                .disabled(videos.isEmpty)
+                .help("Scroll the list to the clips nearest a date.")
+                .popover(isPresented: $showDateJump) {
+                    dateJumpPopover
+                }
+            }
         }
+    }
+
+    /// Date picker shown from the "Jump to date" toolbar button. Picking a day
+    /// scrolls the list to the nearest day group and dismisses (5D-2).
+    private var dateJumpPopover: some View {
+        VStack(spacing: 12) {
+            DatePicker("Go to date",
+                       selection: $jumpDate,
+                       displayedComponents: [.date])
+                .datePickerStyle(.graphical)
+                .labelsHidden()
+            Button("Go to Nearest Day") {
+                scrollTarget = nearestDay(to: jumpDate)
+                showDateJump = false
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .padding()
+        .frame(minWidth: 280)
     }
 
     // MARK: - Actions
 
-    /// Group videos by calendar day (used for the section headers), newest
-    /// day first. Sections must be sorted by real dates — sorting the
-    /// formatted strings put "Mar" above "Aug" (alphabetical), scrambling the
-    /// chronological order. Rows within a day are already newest-first from
-    /// the @Query's reverse startTime sort.
-    private var grouped: [(key: String, value: [VideoRecording])] {
+    /// One day's worth of clips. `day` (start-of-day) is the stable scroll id;
+    /// `label` is the formatted header. Identifiable on `day`.
+    private struct DayGroup: Identifiable {
+        let day: Date
+        let label: String
+        let videos: [VideoRecording]
+        var id: Date { day }
+    }
+
+    /// Group videos by calendar day (used for the section headers). Sections
+    /// must be sorted by real dates — sorting the formatted strings put "Mar"
+    /// above "Aug" (alphabetical), scrambling the chronological order. The sort
+    /// menu (5D-2) flips both the day order and the within-day row order; rows
+    /// come newest-first from the @Query's reverse startTime sort, so oldest
+    /// mode reverses them.
+    private var grouped: [DayGroup] {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .none
         let calendar = Calendar.current
         let groups = Dictionary(grouping: videos) { calendar.startOfDay(for: $0.startTime) }
         return groups
-            .sorted { $0.key > $1.key }
-            .map { (key: formatter.string(from: $0.key), value: $0.value) }
+            .sorted { sortNewestFirst ? $0.key > $1.key : $0.key < $1.key }
+            .map { DayGroup(day: $0.key,
+                            label: formatter.string(from: $0.key),
+                            videos: sortNewestFirst ? $0.value : Array($0.value.reversed())) }
+    }
+
+    /// The day group nearest `date`, for scroll-to-reveal and the date picker.
+    /// nil when there are no clips to scroll to.
+    private func nearestDay(to date: Date) -> Date? {
+        grouped.map(\.day).min {
+            abs($0.timeIntervalSince(date)) < abs($1.timeIntervalSince(date))
+        }
     }
 
     private func runAnalysis() {

@@ -52,6 +52,10 @@ struct EventDetailView: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    /// NAV: jump into the Videos tab at this event's day (5D-2). Optional so the
+    /// view still builds where no router is injected (previews, the event-scoped
+    /// clip list); nil just hides the action.
+    @Environment(VideosTabRouter.self) private var videosRouter: VideosTabRouter?
     @State private var isGenerating: Bool = false
     /// True when this event has clip records but none of their files can be
     /// opened — imported from a drive that's now unplugged, with no app-saved
@@ -728,6 +732,19 @@ struct EventDetailView: View {
             #if os(macOS)
             .keyboardShortcut(.rightArrow, modifiers: [])
             #endif
+        }
+        // BUTTON: reveal this event's clips in the full Videos tab, scrolled
+        // to its day group (5D-2). Hidden when no router is injected or no
+        // clip overlaps the event.
+        if let videosRouter, !matchedVideos.isEmpty {
+            ToolbarItem {
+                Button {
+                    videosRouter.revealDay = event.timestamp
+                } label: {
+                    Label("Show in Videos", systemImage: "play.rectangle.on.rectangle")
+                }
+                .help("Open the Videos tab and scroll to this event's day.")
+            }
         }
         // BUTTON: share / export menu (clips, evidence report, Quick Look) —
         // the same menu the row context menu offers, surfaced where users

@@ -224,6 +224,18 @@ the detail view.
   `.keyboardShortcut`) to move prev/next, updating the pushed event.
 
 ### 5D-2 — Event → Videos-tab jump + date sort
+**Status: done.** A new `VideosTabRouter` (`@Observable`, owned by MainView,
+injected into the environment) lets EventDetailView's "Show in Videos" toolbar
+button set `revealDay = event.timestamp`; MainView watches it and switches to
+the Videos tab, and VideoListView scrolls its unfiltered list to the nearest day
+group (ScrollViewReader keyed on each Section's start-of-day) then clears the
+request. The Videos tab also gained a sort menu (newest/oldest — flips both the
+day order and within-day rows) and a "Jump to date" popover whose graphical
+DatePicker scrolls to the nearest day group. The reveal scroll is deferred
+~150ms so the just-switched tab has laid out first. VERIFY on-device: (a) the
+cross-tab scroll lands on the right day on a large library; (b) the date-jump
+popover presentation on iPhone.
+
 - MainView tabs are an enum (`MainTab`), `selectedTab` is `@State`
   (MainView.swift:12–20). VideoListView already accepts `eventTime: Date?` but
   only *filters*; it has no scroll-to-date.

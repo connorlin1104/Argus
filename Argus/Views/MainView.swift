@@ -21,6 +21,10 @@ struct MainView: View {
     /// NAV: event a map pin asked to open — handed to the Events tab, which
     /// pushes it onto its own stack and clears this.
     @State private var mapOpenedEvent: Event?
+    /// NAV: lets an event detail jump into the Videos tab and scroll to its
+    /// day (5D-2). Injected into the environment so EventDetailView can reach
+    /// it without threading a closure down through the Events stack.
+    @State private var videosRouter = VideosTabRouter()
     @Environment(\.scenePhase) private var scenePhase
     private var notifier = ArgusNotifier.shared
     private var videoAnalyzer = VideoAnalyzer.shared
@@ -68,6 +72,13 @@ struct MainView: View {
                     Label("Settings", systemImage: "gearshape.fill")
                 }
                 .tag(MainTab.settings)
+        }
+        .environment(videosRouter)
+        // NAV: an event asked to be shown in the Videos tab — switch to it;
+        // VideoListView scrolls to the day and clears the request.
+        .onChange(of: videosRouter.revealDay) { _, day in
+            guard day != nil else { return }
+            selectedTab = .videos
         }
         // UI: weekly digest sheet — opened by tapping the digest
         // notification or Settings → View This Week.
