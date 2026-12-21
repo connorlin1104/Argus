@@ -268,6 +268,19 @@ private struct EventsListRoot: View {
 
     private var hasAnyEvents: Bool { !anyEvent.isEmpty }
 
+    /// Detail screen for a pushed event. Pulled out of the navigationDestination
+    /// closure because inlining it (with the live siblings + paging closure)
+    /// pushed the body's modifier chain past the type-checker's limit. Passes
+    /// the current filtered order so the detail can page prev/next (5D-1), and a
+    /// replace-top closure so each hop swaps the pushed event instead of
+    /// stacking a new push — Back always returns straight to the list.
+    @ViewBuilder
+    private func detailDestination(for event: Event) -> some View {
+        EventDetailView(event: event, siblings: filteredEvents, navigateTo: { target in
+            if !path.isEmpty { path[path.count - 1] = target }
+        })
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -295,7 +308,7 @@ private struct EventsListRoot: View {
                     : "")
                 #endif
                 .navigationDestination(for: Event.self) { event in
-                    EventDetailView(event: event)
+                    detailDestination(for: event)
                 }
                 // LAYOUT: Apply the same modifiers in both states so the
                 // navigation bar reserves identical space — otherwise the

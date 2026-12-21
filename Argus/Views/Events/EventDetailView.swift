@@ -41,6 +41,15 @@ private struct DetailsHeightKey: PreferenceKey {
 
 struct EventDetailView: View {
     @Bindable var event: Event
+
+    /// The list's current filtered order this event sits in, so the detail can
+    /// page to the previous/next event (5D-1). Empty when opened from a context
+    /// with no list (e.g. the Map tab's single-event push) — paging is then off.
+    var siblings: [Event] = []
+    /// Replace the pushed event with `target`. Supplied by the list; nil when
+    /// there's nothing to page through.
+    var navigateTo: ((Event) -> Void)? = nil
+
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @State private var isGenerating: Bool = false
@@ -99,8 +108,10 @@ struct EventDetailView: View {
     /// Watchlist for plate-match badge in the header.
     @Query private var watchlist: [Watchlist]
 
-    init(event: Event) {
+    init(event: Event, siblings: [Event] = [], navigateTo: ((Event) -> Void)? = nil) {
         self.event = event
+        self.siblings = siblings
+        self.navigateTo = navigateTo
         let t = event.timestamp
         let cutoff = EventClipMatcher.earliestClipEnd(for: t)
         _matchedVideos = Query(
@@ -147,6 +158,25 @@ struct EventDetailView: View {
 
     // MARK: - Body
 
+    // MARK: - Sibling paging (5D-1)
+
+    private var previousEvent: Event? {
+        EventSiblingNavigator.previous(of: event, in: siblings)
+    }
+    private var nextEvent: Event? {
+        EventSiblingNavigator.next(of: event, in: siblings)
+    }
+
+    /// Page to the event above this one in the list (older toward the top of a
+    /// newest-first sort). No-op at the top edge or without a list context.
+    private func goToPrevious() {
+        if let previousEvent { navigateTo?(previousEvent) }
+    }
+    /// Page to the event below this one in the list.
+    private func goToNext() {
+        if let nextEvent { navigateTo?(nextEvent) }
+    }
+
     var body: some View {
         Group {
             if isCompact {
@@ -155,6 +185,21 @@ struct EventDetailView: View {
                 regularBody
             }
         }
+        // iOS: a deliberate horizontal swipe pages between events. Low priority
+        // (child controls — the scrubber, camera tiles, vertical scroll — win)
+        // and horizontal-dominant so a vertical scroll never pages by accident.
+        // The system leading-edge back gesture still wins at the very edge.
+        #if os(iOS)
+        .gesture(
+            DragGesture(minimumDistance: 30)
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard abs(dx) > 60, abs(dx) > abs(dy) * 1.5 else { return }
+                    if dx < 0 { goToNext() } else { goToPrevious() }
+                }
+        )
+        #endif
         .navigationTitle(navigationTitleText)
         #if os(macOS)
         .navigationSubtitle({
@@ -665,6 +710,25 @@ struct EventDetailView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        // BUTTON: previous / next event — pages through the list's current
+        // filtered order without popping back. Disabled at the ends (and when
+        // there's no list context). macOS binds ←/→; iOS also has the swipe.
+        ToolbarItemGroup(placement: .navigation) {
+            Button { goToPrevious() } label: {
+                Label("Previous event", systemImage: "chevron.up")
+            }
+            .disabled(previousEvent == nil)
+            #if os(macOS)
+            .keyboardShortcut(.leftArrow, modifiers: [])
+            #endif
+            Button { goToNext() } label: {
+                Label("Next event", systemImage: "chevron.down")
+            }
+            .disabled(nextEvent == nil)
+            #if os(macOS)
+            .keyboardShortcut(.rightArrow, modifiers: [])
+            #endif
+        }
         // BUTTON: share / export menu (clips, evidence report, Quick Look) —
         // the same menu the row context menu offers, surfaced where users
         // actually look for it.

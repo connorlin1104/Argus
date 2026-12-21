@@ -205,6 +205,15 @@ Touches: ImportFollowUpScheduler, EventsListView ordering, maybe a
 ## 5D. Navigation & UX
 
 ### 5D-1 — Event ↔ event navigation
+**Status: done.** EventDetailView now takes `siblings: [Event]` (the list's live
+filtered order) + a `navigateTo` closure; the navigationDestination replaces the
+top of `path` so each hop swaps the pushed event (Back still returns to the
+list). Prev/next are pure (`EventSiblingNavigator`, unit-tested) and surface as
+toolbar chevrons (disabled at the ends), macOS ←/→ shortcuts, and an iOS
+horizontal-dominant swipe. VERIFY on-device: (a) macOS plain ←/→ while the Notes
+field is focused — may need an ⌥ modifier if it steals the cursor keys; (b) the
+iOS swipe coexisting with vertical scroll / the player scrubber.
+
 Today detail is a `NavigationStack` push of a single `Event`
 (EventsListView.swift:256–281; EventDetailView takes one `@Bindable event`). The
 ordered, filtered array lives in the parent (`EventsListRoot` `@Query`), not in
