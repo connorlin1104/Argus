@@ -1,0 +1,244 @@
+# Argus 1.4 — Implementation Plan (Tier 5 field feedback)
+
+Derived from the Dec 19–20 drive session (ROADMAP.md "Tier 5"). This is the
+design/execution doc; ROADMAP.md stays the ordering. Status of each item is
+tracked here as we build.
+
+## Headline finding (decides the whole shape of 5B)
+
+**Distance and dwell are already persisted — 5B is a scoring/surfacing change,
+not a Vision re-scan.**
+
+- Every human `DetectionMarker` already stores `d` (estimated meters) and
+  `timestampMs` (VideoRecording.swift:56–59). Vehicle/plate markers don't carry
+  position, which is fine — the moat is about people near the car.
+- `Analyzer.computeScore()` already blends proximity (45%) + presence (30%) +
+  count (10%) + motion (10%) + plates (5%) (Analyzer.swift:163–177).
+- `classifyEventTag()` already gates "Touched" on `d < 1.5m && presence > 3s`
+  (EventTag.swift:38–40).
+
+So the work is: (a) refine the scoring math, (b) **surface** distance/dwell on
+the scrubber and in the UI, (c) re-anchor "Touched" to a car-perimeter crossing,
+(d) make contact events searchable. All of it backfills over existing markers
+with no re-decode. No SwiftData schema change is strictly required for the math
+(everything recomputes from `markers`), though we add two cached scalars on
+`Event` for fast sort/filter (see 5B-4).
+
+Detections are per-frame, **not** tracked frame-to-frame (no identity chains).
+Dwell is reconstructed as the longest gap-bounded run (Analyzer.swift:126–144,
+`maxGapMs = 3000`). Frames are sampled every 5th (DetectionEngine.swift:102),
+~6/sec at 30fps.
+
+---
+
+## Sequencing
+
+1. **5B foundation** — `ProximityProfile` pure helper + tests (no UI, no device
+   needed). Backbone for scrubber color, Touched, High Activity.
+2. **5B Touched rework** — perimeter-line crossing replaces the 1.5m heuristic.
+3. **5B scrubber + High Activity** — color by proximity/dwell; re-score.
+4. **5B search recall** — contact/collision concept end-to-end.
+5. **5C** — drop auto-keep; notification + sort-to-top.
+6. **5D** — event↔event nav, event→Videos jump, Mac export-as-folder.
+7. **5E** — idempotency leak, finished-summary alert, throughput, doc fixes.
+
+Each numbered chunk is its own commit (or small group). 5B-1 lands first because
+everything else in 5B reads from it.
+
+---
+
+## 5B. Distance- and dwell-aware detection
+
+### 5B-1 — `ProximityProfile` foundation (FIRST)
+
+New pure helper `Argus/Helpers/ProximityProfile.swift`, computed from a
+`[DetectionMarker]` (or `[Detection]`) with no Vision, no I/O — fully unit
+testable.
+
+Produces, per clip (and foldable per event):
+- **Closest approach** (min `d`) — already have it, centralize here.
+- **Dwell-by-band**: seconds spent in distance bands, e.g. `<1m`, `1–2m`,
+  `2–4m`, `>4m`, using the same gap-bounded-run logic as
+  `computePresenceSeconds` so a 50s-apart double walk-by doesn't read as 50s.
+- **Proximity×dwell weight**: integral of `proximity(d) · dt` over runs, where
+  `proximity(d) = clamp(3.0 / max(d, 0.5), 0, 1)` (reuse the existing curve from
+  computeScore for continuity). This is the single number that means "close AND
+  sustained."
+- **Per-time severity samples**: `[(timestampMs, severity 0–1)]` so the scrubber
+  can color each tick by proximity instead of only kind.
+
+Tests (`ArgusTests`): synthetic marker arrays →
+- distant crowd (all `d>6`, high count) → low weight, low max severity.
+- one person at 0.8m for 4s → high weight, Touched-eligible.
+- brief close pass (0.8m for <1s) → high max severity, low dwell weight.
+- two walk-bys 50s apart → dwell counts the longer run only, not the sum.
+
+### 5B-2 — "Touched" rework via car-perimeter line
+
+Current: `d < 1.5m && presence > 3s` (EventTag.swift:39) — fires on people near
+*other* cars too, since `d` is distance-from-camera, not distance-from-our-car.
+
+Plan:
+- Define a **buffered perimeter** in normalized frame space per camera: a region
+  just outside our car's hood/trunk/door edge in each Tesla camera's FOV. Our car
+  occupies a known, fixed portion of each fixed-mount camera frame, so the
+  perimeter is a per-camera constant (front/back/left/right repeaters), not
+  per-clip geometry. Encode as a small table keyed off the canonical camera IDs
+  in TeslaCamera.swift (same place the FOV table lives).
+- "Touched" = a human marker whose bbox **foot point** (bottom-center, derived
+  from `x`, `y`, `h`) **crosses into** the perimeter band AND `d` is below a
+  tight threshold (contact distance). Crossing (outside→inside) is the signal,
+  not mere presence.
+- Keep a distance fallback for cameras where the perimeter table is unset, so
+  legacy behavior degrades gracefully.
+- Connor to confirm exact perimeter insets per camera against real footage
+  before locking numbers — ship with conservative defaults + a TUNING comment.
+
+Touches: EventTag.swift (classify), new perimeter table in TeslaCamera.swift,
+ProximityProfile (crossing detection). Tests over synthetic trajectories that
+cross vs graze the band.
+
+### 5B-3 — Scrubber color + High Activity re-score
+
+- **Scrubber** (SyncedMultiCamPlayerView+Controls.swift:158–215): today ticks
+  are colored by kind only (human=red, vehicle=purple, plate=blue). Add a
+  proximity-driven intensity: human ticks scale from pale→saturated red by the
+  5B-1 per-time severity, so a distant pedestrian is faint and a close lingerer
+  is vivid. Keep kind hue; modulate alpha/intensity by severity.
+- **High Activity** (Analyzer.computeScore + EventChips ScoreBadge:187–210,
+  threshold 0.66): replace flat `presence/15` with the 5B-1 proximity×dwell
+  weight so distant supermarket crowds stop crossing 0.66. Re-tune the three
+  band cutoffs (low/moderate/high) against the drive data. Persisted score is
+  `Event.interestingnessScore`; recompute on backfill (see 5B-4).
+
+### 5B-4 — Backfill + cached event scalars
+
+- Add two cached `Double` fields to `Event`: `proximityWeight` and
+  `closestApproachMeters` (SwiftData default-valued, so migration is additive and
+  lossless). They exist for fast list sort/filter and search; the source of
+  truth stays the markers.
+- One-time backfill pass (Settings → maintenance, same pattern as the old
+  "Analyze Behaviors" button, now automatic on launch for legacy events): fold
+  each event's clips through ProximityProfile, write the scalars, recompute
+  `interestingnessScore` and `tag`. No re-decode — reads `markers` only.
+
+### 5B-5 — Contact/collision search recall
+
+Root cause (confirmed): "Touched" is a tag, but the tag is deliberately excluded
+from the AI summary text (EventSummarizer.swift:230–233), the summary prompt
+*forbids* the word "touch/contact" (135–139), and `SearchTag` has no
+collision/impact case (EventNLSearcher.swift:347–352). So a collision clip is
+literally unsearchable by meaning.
+
+Plan:
+- Add a `contact`/`collision` concept to `SearchTag` and the stage-1 plan
+  synonym map ("hit", "struck", "collision", "impact", "bumped", "scratched").
+- When 5B-2 fires a perimeter crossing (true contact), write a searchable,
+  non-hallucinated phrase into the event's searchable text — e.g. set a
+  `contact` flag that `EventSearchMatcher` folds into the haystack
+  (EventSearchMatcher.swift:42–53) as "contact with vehicle", WITHOUT loosening
+  the summary's no-invented-actions rule (the phrase is fact-derived from a
+  geometric crossing, not model narration).
+- Verify against the known "lady hit our car" clip once we can re-import it.
+
+---
+
+## 5C. Drop auto save-to-device on flagged plate
+
+Current: `watchlistDidChange` + post-import drain call
+`EventFootageKeeper.keep()` for matching events (ImportFollowUpScheduler.swift:
+220–224, 405–416), silently copying footage to device.
+
+Plan:
+- Remove the auto-`keep()` calls (keep the manual keep path intact).
+- On a new watchlist match, post a notification (ArgusNotifier already has the
+  watchlist-match banner at ImportAlerts; reuse it) so the user decides.
+- Auto-sort flagged (watchlist-matching) events to the top of the Events list
+  when not filtered out — add a sort key in EventsListView's ordering
+  (currently score-reverse, EventsListView.swift:219) that floats matches above.
+
+Touches: ImportFollowUpScheduler, EventsListView ordering, maybe a
+`matchesWatchlist` cached flag on Event for cheap sorting.
+
+---
+
+## 5D. Navigation & UX
+
+### 5D-1 — Event ↔ event navigation
+Today detail is a `NavigationStack` push of a single `Event`
+(EventsListView.swift:256–281; EventDetailView takes one `@Bindable event`). The
+ordered, filtered array lives in the parent (`EventsListRoot` `@Query`), not in
+the detail view.
+- Pass the ordered event IDs (or an index + provider) into EventDetailView.
+- iOS: left/right swipe (`.gesture` / `TabView`-paged detail) to move prev/next.
+- macOS: arrow-key commands (`.onKeyPress(.leftArrow/.rightArrow)` or a
+  `.keyboardShortcut`) to move prev/next, updating the pushed event.
+
+### 5D-2 — Event → Videos-tab jump + date sort
+- MainView tabs are an enum (`MainTab`), `selectedTab` is `@State`
+  (MainView.swift:12–20). VideoListView already accepts `eventTime: Date?` but
+  only *filters*; it has no scroll-to-date.
+- Add a shared selection object (or a `scrollToDate` binding) so an event can
+  switch `selectedTab = .videos` and scroll the unfiltered list to its day group
+  via `ScrollViewReader` keyed on the day-group id.
+- Add a Videos-tab sort/date control (the grouping is hard-coded reverse-chrono,
+  VideoListView.swift:38, 282–290): a menu for newest/oldest + a date picker that
+  scrolls to the nearest day group.
+
+### 5D-3 — Mac export as a folder
+- `EventExporter` already writes dated subfolders into the zip
+  (EventExporter.swift:97, 243–248). The loose-files complaint is the per-event
+  `EventShareMenu.saveClips` path — already fixed in 1.3 to use a dated subfolder.
+  **Verify** the exact "export" action the user hit dropped 4 loose files; if it's
+  the multi-event zip export, confirm subfoldering; if it's a different Mac menu,
+  point it at the subfolder vend. Likely already resolved by the 1.3 saveClips fix
+  — confirm on device before doing more.
+
+### 5D-4 — Exit-event lag / over-scroll (low)
+Investigate the hitch leaving a detail view; possibly just teardown cost. Profile
+before changing anything.
+
+---
+
+## 5E. Lower priority
+
+### 5E-1 — Watchlist-add idempotency leak (correctness)
+Suspected: clips with zero detections re-queue forever. Investigation so far:
+`setMarkers([])` *should* write `"[]"` (VideoRecording.swift:68–75), and the
+"unscanned" predicate is `markersJSON == ""` (ImportFollowUpScheduler.swift:
+334–336). The empty-encode fallback to `""` is unlikely to be the cause.
+**Open question — verify first:** is the marker write for a zero-detection clip
+actually *persisted*? The analysis loop (VideoAnalysisRunner.swift ~114–122)
+relies on SwiftData autosave; confirm with a device/unit test that a scanned
+zero-detection clip has `markersJSON == "[]"` in the store after a relaunch. If
+autosave isn't flushing, add an explicit save; if it is, the leak is elsewhere
+(e.g. the resume predicate also matching `"[]"` somewhere). Don't "fix" before
+reproducing.
+
+### 5E-2 — Analysis-finished summary alert
+Extend the existing analysis-finished notification (ArgusNotifier) with a
+one-line result: "1 clip flagged" / "nothing notable." Compute from the pass's
+new/updated events.
+
+### 5E-3 — Analysis throughput (low)
+1,947 clips in 6h37m. Candidate: parallelize decode, raise frame-sample stride
+for far/empty clips, skip fully-dark frames. Measure before optimizing.
+
+### 5E-4 — Verify alert-banner + Seen Before triggers
+Confirm conditions (Seen Before needs the same plate in a *prior* event). Likely
+by-design; document and close.
+
+### 5E-5 — Rewrite `BehaviorTestChecklist.md` steps 7–8
+The "Analyze Behaviors in Event Clips" button was removed Nov 30; the flow is
+automatic now. Update the manual-test steps.
+
+---
+
+## Risks / notes
+- 5B threshold tuning is subjective and needs the drive on hand for validation;
+  ship conservative defaults with TUNING comments, iterate on device.
+- Perimeter geometry (5B-2) is the one genuinely new piece — everything else is
+  refinement of existing math. Get Connor's per-camera insets before locking.
+- `Event` field additions are additive SwiftData migrations (default values) —
+  safe, but test a launch against a pre-1.4 store.
+- Never edit the pbxproj; new source files auto-include via the synced folder.

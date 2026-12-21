@@ -10,7 +10,7 @@ and Tier 2 behavior classification. Remaining untested paths all need
 the Tesla drive on hand: behavior backfill scan, its detached-drive
 alert, idempotent re-run, and the detached-drive export warning.
 
-1.3 (Nov 30): built, device-tested Dec 19–20 against a ~300 GB Tesla drive.
+1.3 (build 7): APPROVED and live on the App Store (Dec 20). Device-tested Dec 19–20 against a ~300 GB Tesla drive.
 Includes the trajectory overlay, local notifications (analysis finished,
 watchlist match, high activity), the weekly digest, plate re-ID ("Seen
 Before"), iOS clip export, hardened import follow-ups, manual events from
@@ -19,7 +19,15 @@ portrait screen-recording (`import-scope.mp4`) now feeds both the scope
 sheet and the import-help sheet; `GuideVideoView` auto-sizes to the clip's
 real shape. Core flows passed (idempotent re-run, watchlist scan, analysis
 on launch). The drive session surfaced a punch list — see "Tier 5 — Field
-feedback" below. Build 6 should ship after the Tier 5 bug fixes.
+feedback" below.
+
+1.4 (in progress): working the Tier 5 backlog. Full execution plan in
+docs/plan-1.4.md. Headline finding: distance and dwell are already stored on
+every human marker, so 5B is a scoring/surfacing change, not a Vision re-scan.
+Started with the 5B foundation — `ProximityProfile` folds a clip's markers into
+a proximity-by-dwell rollup (closest approach, a proximity-times-dwell weight,
+per-band dwell seconds, per-time severity samples) that the scrubber coloring,
+High Activity re-score, and Touched rework all read from.
 
 ## Tier 0 — Bug fixes (shipped in 1.2)
 
