@@ -267,7 +267,9 @@ struct EventMiniMapSection: View {
 
     /// Parses + validates the string-encoded coords on Event.
     /// Internal so `FavoriteCluster` (in its own file) can share this helper.
-    static func validCoord(latString: String, lonString: String) -> CLLocationCoordinate2D? {
+    /// Pure string parsing, so nonisolated: the evidence-package renderer
+    /// calls it off the main actor.
+    nonisolated static func validCoord(latString: String, lonString: String) -> CLLocationCoordinate2D? {
         guard let lat = Double(latString), let lon = Double(lonString) else { return nil }
         if abs(lat) < 0.0001 && abs(lon) < 0.0001 { return nil }
         let coord = CLLocationCoordinate2D(latitude: lat, longitude: lon)

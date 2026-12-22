@@ -46,7 +46,7 @@ final class ArgusNotifier: NSObject {
 
     /// userInfo key carrying `EventsImportRunner.eventKey` so a tap can open
     /// the event the notification is about.
-    static let eventKeyUserInfo = "eventKey"
+    nonisolated static let eventKeyUserInfo = "eventKey"
 
     /// Set when the user taps a weekly digest notification; MainView shows
     /// the digest sheet and clears it.

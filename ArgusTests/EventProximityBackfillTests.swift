@@ -20,7 +20,9 @@ import Testing
 @MainActor
 struct EventProximityBackfillTests {
 
-    private static let base = Date(timeIntervalSince1970: 1_700_000_000)
+    // nonisolated: used as a default argument, which is evaluated outside
+    // the suite's main actor.
+    nonisolated private static let base = Date(timeIntervalSince1970: 1_700_000_000)
 
     // MARK: - Fixtures
 
