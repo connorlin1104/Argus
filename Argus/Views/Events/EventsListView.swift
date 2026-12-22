@@ -487,10 +487,15 @@ private struct EventsListRoot: View {
                         ProgressView(value: Double(importFeedback.eventsProcessed),
                                      total: Double(max(1, importFeedback.totalEvents)))
                             .progressViewStyle(.linear)
-                            .frame(width: 120)
+                            // LAYOUT: same as the analyzing bar below — shrinks
+                            // on a phone so the count stays on one line.
+                            .frame(minWidth: 40, idealWidth: 120, maxWidth: 120)
                         // TEXT: in-flight import banner (counted)
                         Text("Importing… \(importFeedback.eventsProcessed)/\(importFeedback.totalEvents)")
                             .font(.callout.monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .layoutPriority(1)
                     } else {
                         ProgressView().controlSize(.small)
                         Text("Importing…") // TEXT: in-flight import banner (counting)
