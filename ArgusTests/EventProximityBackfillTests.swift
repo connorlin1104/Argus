@@ -24,12 +24,18 @@ struct EventProximityBackfillTests {
 
     // MARK: - Fixtures
 
-    private func makeContainer() throws -> ModelContainer {
+    /// Held for the whole test (Swift Testing makes a fresh suite instance per
+    /// test). A ModelContext doesn't keep its container alive, so reading
+    /// mainContext off a throwaway container freed the store right away and
+    /// SwiftData trapped mid-test, crashing the whole test process.
+    private let container: ModelContainer
+
+    init() throws {
         let schema = Schema([Event.self, VideoRecording.self, Geofence.self, Watchlist.self])
         let config = ModelConfiguration(schema: schema,
                                         isStoredInMemoryOnly: true,
                                         cloudKitDatabase: .none)
-        return try ModelContainer(for: schema, configurations: [config])
+        container = try ModelContainer(for: schema, configurations: [config])
     }
 
     /// A persisted human marker at distance `d`, feet near the bottom-center so
@@ -64,7 +70,7 @@ struct EventProximityBackfillTests {
     // MARK: - End-to-end recompute
 
     @Test func closeLingererBackfillsHighScoreAndScalars() throws {
-        let context = try makeContainer().mainContext
+        let context = container.mainContext
         let e = event()
         context.insert(e)
         context.insert(clip(markers: (0..<40).map { humanMarker($0 * 200, d: 0.8) }))
@@ -78,7 +84,7 @@ struct EventProximityBackfillTests {
     }
 
     @Test func distantCrowdBackfillsLowScore() throws {
-        let context = try makeContainer().mainContext
+        let context = container.mainContext
         let e = event()
         context.insert(e)
         var markers: [DetectionMarker] = []
@@ -99,7 +105,7 @@ struct EventProximityBackfillTests {
     }
 
     @Test func closeLingererOutscoresDistantCrowd() throws {
-        let context = try makeContainer().mainContext
+        let context = container.mainContext
         let near = event(at: Self.base.addingTimeInterval(30))
         let far = event(at: Self.base.addingTimeInterval(1000))
         context.insert(near)
@@ -123,7 +129,7 @@ struct EventProximityBackfillTests {
     // MARK: - Guards
 
     @Test func recomputeLeavesFootagelessEventUntouched() throws {
-        let context = try makeContainer().mainContext
+        let context = container.mainContext
         let e = event()
         e.interestingnessScore = 0.5
         e.tag = EventTag.lingered.rawValue
@@ -140,7 +146,7 @@ struct EventProximityBackfillTests {
     }
 
     @Test func legacyPositionlessMarkersYieldNoApproach() throws {
-        let context = try makeContainer().mainContext
+        let context = container.mainContext
         let e = event()
         context.insert(e)
         // Pre-5B markers carry kind + timestamp only, no x/y/h/d.
@@ -157,7 +163,7 @@ struct EventProximityBackfillTests {
     }
 
     @Test func backfillAllSkipsPendingAndIncomplete() async throws {
-        let context = try makeContainer().mainContext
+        let context = container.mainContext
         let ready = event(at: Self.base.addingTimeInterval(30))
         let pending = event(at: Self.base.addingTimeInterval(1030), pending: true)
         context.insert(ready)

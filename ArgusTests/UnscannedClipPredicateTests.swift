@@ -20,10 +20,16 @@ import SwiftData
 @MainActor
 struct UnscannedClipPredicateTests {
 
-    private func container() -> ModelContainer {
+    /// Held for the whole test (Swift Testing makes a fresh suite instance per
+    /// test). A ModelContext doesn't keep its container alive, so reading
+    /// mainContext off a throwaway container freed the store right away and
+    /// SwiftData trapped mid-test, crashing the whole test process.
+    private let container: ModelContainer
+
+    init() throws {
         let schema = Schema([Event.self, VideoRecording.self, Geofence.self, Watchlist.self])
         let config = ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
-        return try! ModelContainer(for: schema, configurations: config)
+        container = try ModelContainer(for: schema, configurations: config)
     }
 
     private func clip() -> VideoRecording {
@@ -49,7 +55,7 @@ struct UnscannedClipPredicateTests {
     }
 
     @Test func scannedEmptyClipIsNotRequeued() {
-        let ctx = container().mainContext
+        let ctx = container.mainContext
         let scanned = clip()
         scanned.setMarkers([])
         ctx.insert(scanned)
@@ -61,7 +67,7 @@ struct UnscannedClipPredicateTests {
     }
 
     @Test func trulyUnscannedClipIsRequeued() {
-        let ctx = container().mainContext
+        let ctx = container.mainContext
         let fresh = clip()            // never scanned → markersJSON defaults to ""
         ctx.insert(fresh)
         try! ctx.save()
@@ -70,7 +76,7 @@ struct UnscannedClipPredicateTests {
     }
 
     @Test func scannedClipWithDetectionsIsNotRequeued() {
-        let ctx = container().mainContext
+        let ctx = container.mainContext
         let scanned = clip()
         scanned.setMarkers([DetectionMarker(kind: "human", timestampMs: 500)])
         ctx.insert(scanned)

@@ -15,10 +15,20 @@ import SwiftData
 @MainActor
 struct EventSiblingNavigatorTests {
 
-    private func makeThree() -> (ModelContext, [Event]) {
+    /// Held for the whole test (Swift Testing makes a fresh suite instance per
+    /// test). A ModelContext doesn't keep its container alive, so reading
+    /// mainContext off a throwaway container freed the store right away and
+    /// SwiftData trapped mid-test, crashing the whole test process.
+    private let container: ModelContainer
+
+    init() throws {
         let schema = Schema([Event.self, VideoRecording.self, Geofence.self, Watchlist.self])
         let config = ModelConfiguration(isStoredInMemoryOnly: true, cloudKitDatabase: .none)
-        let ctx = try! ModelContainer(for: schema, configurations: config).mainContext
+        container = try ModelContainer(for: schema, configurations: config)
+    }
+
+    private func makeThree() -> (ModelContext, [Event]) {
+        let ctx = container.mainContext
         let events = (0..<3).map { i in
             let e = Event(source: "Tesla", camera: "front", city: "Austin",
                           estLatitude: "30.0", estLongitude: "-97.0", reason: "r",
