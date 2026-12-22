@@ -123,8 +123,9 @@ enum DetectionEngine {
 
                     // TUNING: accurate text recognition dominates scan time,
                     // and a readable plate stays on screen for seconds — OCR
-                    // every 3rd sampled frame (~every 15th frame) instead of
-                    // all of them. Roughly halves per-clip scan time.
+                    // at most every 3rd sampled frame (~every 15th frame).
+                    // analyzeFrame further skips it when no vehicle is on
+                    // screen (5E-3), so this is a ceiling, not a guarantee.
                     let includeText = sampledCount % 3 == 0
                     let visionStart = CFAbsoluteTimeGetCurrent()
                     let frame = analyzeFrame(
@@ -135,7 +136,7 @@ enum DetectionEngine {
                         includeText: includeText
                     )
                     let visionDelta = CFAbsoluteTimeGetCurrent() - visionStart
-                    if includeText { visionSecondsText += visionDelta; visionFramesText += 1 }
+                    if frame.ranTextRecognition { visionSecondsText += visionDelta; visionFramesText += 1 }
                     else { visionSecondsNoText += visionDelta; visionFramesNoText += 1 }
                     detections.append(contentsOf: frame.detections)
                     for phrase in frame.contextPhrases {
@@ -180,9 +181,10 @@ enum DetectionEngine {
     }
 
     /// One greppable line per scanned clip (prefix `SCAN-PROFILE`). `base` is
-    /// the human-rectangles + classify cost on frames without OCR; `+ocr` is
-    /// the same two plus text recognition — the per-frame gap between them is
-    /// the OCR surcharge, the prime suspect for the 5E-3 throughput work.
+    /// the human-rectangles + classify cost on frames where OCR didn't run;
+    /// `+ocr` is the same two plus text recognition (measured ~300 ms vs
+    /// ~22 ms per frame) — since the 5E-3 gate, the `+ocr` count also shows
+    /// how often the vehicle gate actually let OCR through.
     private static func logScanProfile(name: String, total: Double, decode: Double,
                                        visionText: Double, framesText: Int,
                                        visionNoText: Double, framesNoText: Int,
@@ -229,17 +231,28 @@ enum DetectionEngine {
                                      timestampMs: Int,
                                      vfovDegrees: Double,
                                      vehicleLabels: Set<String>,
-                                     includeText: Bool) -> (detections: [Detection], contextPhrases: [String]) {
+                                     includeText: Bool) -> (detections: [Detection], contextPhrases: [String], ranTextRecognition: Bool) {
         let humanRequest = VNDetectHumanRectanglesRequest()
-        let textRequest = VNRecognizeTextRequest()
-        textRequest.recognitionLevel = .accurate
-        textRequest.usesLanguageCorrection = false
         let classifyRequest = VNClassifyImageRequest()
 
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer)
-        var requests: [VNRequest] = [humanRequest, classifyRequest]
-        if includeText { requests.append(textRequest) }
-        try? handler.perform(requests)
+        try? handler.perform([humanRequest, classifyRequest])
+
+        // 5E-3: accurate OCR costs ~15× the rest of the frame put together
+        // (~300 ms vs ~22 ms measured), so it only runs when the classifier
+        // actually sees a vehicle — a plate can't be on screen without one.
+        // Driving footage still OCRs at the normal cadence; an empty street
+        // in sentry footage skips the surcharge entirely.
+        // TUNING: 0.2 floor — deliberately below the 0.3 vehicle-detection
+        // floor so a weakly classified car still gets its plate read.
+        let vehicleMightBeOnScreen = classifyRequest.results?.contains {
+            vehicleLabels.contains($0.identifier.lowercased()) && $0.confidence > 0.2
+        } ?? false
+        let textRequest = VNRecognizeTextRequest()
+        textRequest.recognitionLevel = .accurate
+        textRequest.usesLanguageCorrection = false
+        let ranText = includeText && vehicleMightBeOnScreen
+        if ranText { try? handler.perform([textRequest]) }
 
         var detections: [Detection] = []
 
@@ -314,7 +327,7 @@ enum DetectionEngine {
             }
         }
 
-        return (detections, contextPhrases)
+        return (detections, contextPhrases, ranText)
     }
 
     // MARK: - License plate filter
