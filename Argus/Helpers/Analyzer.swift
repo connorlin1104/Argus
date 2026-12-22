@@ -239,6 +239,15 @@ class VideoAnalyzer {
         #endif
     }
 
+    /// A later import's clips join the running batch: the analyzing banner
+    /// keeps one continuous tally instead of finishing and restarting at
+    /// zero for the second import (see ImportFollowUpScheduler.drain).
+    func extendBatch(by additional: Int) {
+        guard isAnalyzing, additional > 0 else { return }
+        totalVideos += additional
+        progress = Double(completedVideos) / Double(totalVideos)
+    }
+
     func tickBatch(label: String) {
         completedVideos += 1
         if totalVideos > 0 {

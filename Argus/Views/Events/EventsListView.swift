@@ -548,7 +548,6 @@ private struct EventsListRoot: View {
                     Text("Keep the drive plugged in until analysis finishes.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Spacer(minLength: 12)
                     // BUTTON: pause analysis — scanned clips keep their results;
                     // the paused banner's Resume picks up the rest.
                     Button("Pause") {

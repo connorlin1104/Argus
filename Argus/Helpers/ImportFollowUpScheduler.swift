@@ -133,137 +133,147 @@ final class ImportFollowUpScheduler {
             // were held back by isDraining; start them now.
             scheduleDrain(modelContext: modelContext)
         }
-        // Skip anything the user deleted while it sat in the queue — touching
-        // a deleted model's properties traps.
-        var seenEvents = Set<ObjectIdentifier>()
-        let events = pendingEvents.filter {
-            !$0.isDeleted && $0.modelContext != nil && seenEvents.insert(ObjectIdentifier($0)).inserted
-        }
-        // Deduped: a post-import incomplete retry can queue the same fresh
-        // clip the import itself queued.
-        var seenVideos = Set<ObjectIdentifier>()
-        let videos = pendingVideos.filter {
-            !$0.isDeleted && $0.modelContext != nil && seenVideos.insert(ObjectIdentifier($0)).inserted
-        }
-        pendingEvents = []
-        pendingVideos = []
-        guard !events.isEmpty || !videos.isEmpty else { return }
 
-        // Event-by-event: scan one event's clips, summarize that event, then
-        // move to the next. Scanning the entire import before writing any
-        // summary left every event with an empty scrubber and a placeholder
-        // summary until the whole batch finished (minutes on big imports);
-        // this way the newest event is fully usable within seconds.
-        var remaining = videos
-        var chunks: [(event: Event, videos: [VideoRecording])] = []
-        for event in events.sorted(by: { $0.timestamp > $1.timestamp }) {
-            let t = event.timestamp
-            let matched = remaining.filter {
-                EventClipMatcher.covers(start: $0.startTime, end: $0.endTime, timestamp: t)
-            }
-            remaining.removeAll { clip in matched.contains { $0 === clip } }
-            // The trigger camera's clip is the one the user opens first —
-            // scan it ahead of the other angles.
-            let triggerCam = TeslaCamera.canonical(event.camera)
-            let ordered = matched.sorted { a, b in
-                (TeslaCamera.canonical(a.camera) == triggerCam ? 0 : 1)
-                    < (TeslaCamera.canonical(b.camera) == triggerCam ? 0 : 1)
-            }
-            chunks.append((event, ordered))
-        }
-
-        // One batch across all chunks so the Videos-tab progress chip shows
-        // overall progress instead of restarting per event.
-        let matchedCount = chunks.reduce(0) { $0 + $1.videos.count }
         let watchlistEntries = (try? modelContext.fetch(FetchDescriptor<Watchlist>())) ?? []
-        VideoAnalyzer.shared.beginBatch(total: matchedCount)
         var alertSnapshots: [ImportAlerts.Snapshot] = []
-        for (index, chunk) in chunks.enumerated() {
-            // A new import reads the same drive this scan decodes from —
-            // racing it starves the decoder and the skipped clips made the
-            // import look like it had cancelled this pass. Hold between
-            // events until the import lands; its batch merges into the
-            // pending queues and drains right after this one.
+        var batchOpen = false
+        // One round per queued batch. A batch that lands mid-scan (the user
+        // imports more while analysis runs) extends the running banner count
+        // and scans in this same pass — the tally adds up instead of the
+        // chip finishing and restarting at zero for the second import.
+        rounds: while true {
+            let (events, videos) = consumePending()
+            if events.isEmpty && videos.isEmpty { break }
+
+            // Event-by-event: scan one event's clips, summarize that event,
+            // then move to the next. Scanning the entire import before
+            // writing any summary left every event with an empty scrubber
+            // and a placeholder summary until the whole batch finished
+            // (minutes on big imports); this way the newest event is fully
+            // usable within seconds.
+            var remaining = videos
+            var chunks: [(event: Event, videos: [VideoRecording])] = []
+            for event in events.sorted(by: { $0.timestamp > $1.timestamp }) {
+                let t = event.timestamp
+                let matched = remaining.filter {
+                    EventClipMatcher.covers(start: $0.startTime, end: $0.endTime, timestamp: t)
+                }
+                remaining.removeAll { clip in matched.contains { $0 === clip } }
+                // The trigger camera's clip is the one the user opens first —
+                // scan it ahead of the other angles.
+                let triggerCam = TeslaCamera.canonical(event.camera)
+                let ordered = matched.sorted { a, b in
+                    (TeslaCamera.canonical(a.camera) == triggerCam ? 0 : 1)
+                        < (TeslaCamera.canonical(b.camera) == triggerCam ? 0 : 1)
+                }
+                chunks.append((event, ordered))
+            }
+
+            // One batch across every round so the progress chip shows
+            // overall progress instead of restarting per event or per import.
+            let matchedCount = chunks.reduce(0) { $0 + $1.videos.count }
+            if batchOpen {
+                VideoAnalyzer.shared.extendBatch(by: matchedCount)
+            } else {
+                VideoAnalyzer.shared.beginBatch(total: matchedCount)
+                batchOpen = true
+            }
+            for (index, chunk) in chunks.enumerated() {
+                // A new import reads the same drive this scan decodes from —
+                // racing it starves the decoder and the skipped clips made
+                // the import look like it had cancelled this pass. Hold
+                // between events until the import lands; its batch joins
+                // this count in the next round.
+                while activeImports > 0 || EventsImportRunner.isImportRunning {
+                    if VideoAnalyzer.shared.cancelRequested { break }
+                    VideoAnalyzer.shared.currentTaskLabel = "Paused while importing…"
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                if VideoAnalyzer.shared.cancelRequested {
+                    abandon(chunks[index...].map(\.event), modelContext: modelContext)
+                    break rounds
+                }
+                // The user can delete an event (or its clips) while earlier
+                // chunks scan; skip it instead of trapping on a dead model.
+                if chunk.event.isDeleted || chunk.event.modelContext == nil {
+                    VideoAnalyzer.shared.skipTicks(chunk.videos.count, label: "Skipped (event deleted)")
+                    continue
+                }
+                let liveVideos = chunk.videos.filter { !$0.isDeleted && $0.modelContext != nil }
+                let chunk = (event: chunk.event, videos: liveVideos)
+                var scannedCount = 0
+                if !chunk.videos.isEmpty {
+                    scannedCount = await VideoAnalysisRunner.runAnalysis(
+                        videos: chunk.videos,
+                        analyzer: VideoAnalyzer.shared,
+                        modelContext: modelContext,
+                        manageBatch: false,
+                        // A chunk is one event's camera angles (~4 clips) and the
+                        // user is actively waiting on it. On the Mac, scan them
+                        // all at once; iPhones can't afford 4 concurrent decode
+                        // pipelines while the user may also be playing clips.
+                        maxConcurrent: priorityConcurrency
+                    )
+                }
+                // Cancelled mid-event: its partial scan isn't a finished pass,
+                // so don't summarize it or mark it complete.
+                if VideoAnalyzer.shared.cancelRequested {
+                    abandon(chunks[index...].map(\.event), modelContext: modelContext)
+                    break rounds
+                }
+                // Every clip unreachable or undecodable: nothing was analyzed,
+                // so a summary would wrongly claim "no activity". This was the
+                // "68 clips in 2 seconds" pass that marked everything complete.
+                let scanFailed = !chunk.videos.isEmpty && scannedCount == 0
+                if EventSummarizer.isAvailable && !scanFailed {
+                    await EventsImportRunner.autoSummaryRunner.runAndWait(
+                        events: [chunk.event],
+                        modelContext: modelContext
+                    )
+                }
+                // A watchlist plate match flags the event so it floats to the top
+                // of the Events list and the pass's heads-up banner names it. We no
+                // longer auto-copy the footage — the user decides whether to keep it
+                // (the banner is the prompt). Computed once here and reused for the
+                // alert snapshot below.
+                let watchMatches = watchlistEntries.isEmpty ? [] :
+                    WatchlistMatcher.matches(event: chunk.event, in: watchlistEntries)
+                chunk.event.matchesWatchlist = !watchMatches.isEmpty
+                // Scan + summary done — reveal the event in the list. Saved per
+                // chunk so each event appears the moment it's ready instead of
+                // when the whole batch lands. An event whose chunk matched no
+                // clips (and that has none in the store from an earlier import)
+                // gets the Incomplete chip instead of silently looking done; a
+                // completed pass clears the flag, so re-running analysis on a
+                // rescued event self-heals.
+                chunk.event.analysisIncomplete = scanFailed || (chunk.videos.isEmpty
+                    && !storeHasClips(for: chunk.event, modelContext: modelContext))
+                chunk.event.isPendingAnalysis = false
+                // Reset the retry budget only when every clip scanned — an
+                // event with one corrupt clip would otherwise reset and retry
+                // on every launch forever.
+                if scannedCount == chunk.videos.count { Self.clearAttempts(for: chunk.event) }
+                do { try modelContext.save() } catch {
+                    print("modelContext.save failed: \(error)")
+                }
+                let plates = watchMatches.map { $0.entry.plateText.uppercased() }
+                alertSnapshots.append(ImportAlerts.Snapshot(
+                    key: EventsImportRunner.eventKey(chunk.event),
+                    name: chunk.event.displayName,
+                    timestamp: chunk.event.timestamp,
+                    score: chunk.event.interestingnessScore,
+                    watchlistPlates: plates))
+            }
+            // Round done. If an import is still in flight, wait here with
+            // the batch open so its clips extend this count in the next
+            // round instead of draining later as a fresh batch.
             while activeImports > 0 || EventsImportRunner.isImportRunning {
-                if VideoAnalyzer.shared.cancelRequested { break }
+                if VideoAnalyzer.shared.cancelRequested { break rounds }
                 VideoAnalyzer.shared.currentTaskLabel = "Paused while importing…"
                 try? await Task.sleep(for: .seconds(1))
             }
-            if VideoAnalyzer.shared.cancelRequested {
-                abandon(chunks[index...].map(\.event), modelContext: modelContext)
-                break
-            }
-            // The user can delete an event (or its clips) while earlier
-            // chunks scan; skip it instead of trapping on a dead model.
-            if chunk.event.isDeleted || chunk.event.modelContext == nil {
-                VideoAnalyzer.shared.skipTicks(chunk.videos.count, label: "Skipped (event deleted)")
-                continue
-            }
-            let liveVideos = chunk.videos.filter { !$0.isDeleted && $0.modelContext != nil }
-            let chunk = (event: chunk.event, videos: liveVideos)
-            var scannedCount = 0
-            if !chunk.videos.isEmpty {
-                scannedCount = await VideoAnalysisRunner.runAnalysis(
-                    videos: chunk.videos,
-                    analyzer: VideoAnalyzer.shared,
-                    modelContext: modelContext,
-                    manageBatch: false,
-                    // A chunk is one event's camera angles (~4 clips) and the
-                    // user is actively waiting on it. On the Mac, scan them
-                    // all at once; iPhones can't afford 4 concurrent decode
-                    // pipelines while the user may also be playing clips.
-                    maxConcurrent: priorityConcurrency
-                )
-            }
-            // Cancelled mid-event: its partial scan isn't a finished pass,
-            // so don't summarize it or mark it complete.
-            if VideoAnalyzer.shared.cancelRequested {
-                abandon(chunks[index...].map(\.event), modelContext: modelContext)
-                break
-            }
-            // Every clip unreachable or undecodable: nothing was analyzed,
-            // so a summary would wrongly claim "no activity". This was the
-            // "68 clips in 2 seconds" pass that marked everything complete.
-            let scanFailed = !chunk.videos.isEmpty && scannedCount == 0
-            if EventSummarizer.isAvailable && !scanFailed {
-                await EventsImportRunner.autoSummaryRunner.runAndWait(
-                    events: [chunk.event],
-                    modelContext: modelContext
-                )
-            }
-            // A watchlist plate match flags the event so it floats to the top
-            // of the Events list and the pass's heads-up banner names it. We no
-            // longer auto-copy the footage — the user decides whether to keep it
-            // (the banner is the prompt). Computed once here and reused for the
-            // alert snapshot below.
-            let watchMatches = watchlistEntries.isEmpty ? [] :
-                WatchlistMatcher.matches(event: chunk.event, in: watchlistEntries)
-            chunk.event.matchesWatchlist = !watchMatches.isEmpty
-            // Scan + summary done — reveal the event in the list. Saved per
-            // chunk so each event appears the moment it's ready instead of
-            // when the whole batch lands. An event whose chunk matched no
-            // clips (and that has none in the store from an earlier import)
-            // gets the Incomplete chip instead of silently looking done; a
-            // completed pass clears the flag, so re-running analysis on a
-            // rescued event self-heals.
-            chunk.event.analysisIncomplete = scanFailed || (chunk.videos.isEmpty
-                && !storeHasClips(for: chunk.event, modelContext: modelContext))
-            chunk.event.isPendingAnalysis = false
-            // Reset the retry budget only when every clip scanned — an
-            // event with one corrupt clip would otherwise reset and retry
-            // on every launch forever.
-            if scannedCount == chunk.videos.count { Self.clearAttempts(for: chunk.event) }
-            do { try modelContext.save() } catch {
-                print("modelContext.save failed: \(error)")
-            }
-            let plates = watchMatches.map { $0.entry.plateText.uppercased() }
-            alertSnapshots.append(ImportAlerts.Snapshot(
-                key: EventsImportRunner.eventKey(chunk.event),
-                name: chunk.event.displayName,
-                timestamp: chunk.event.timestamp,
-                score: chunk.event.interestingnessScore,
-                watchlistPlates: plates))
         }
+        guard batchOpen else { return }
         // Heads-up banners (watchlist match, high activity): at most one per
         // kind for the whole pass. Posted even while Argus is frontmost —
         // the user may be on another tab, and these are the events they'd
@@ -279,6 +289,24 @@ final class ImportFollowUpScheduler {
         // Videos tab's manual scan covers them if the user wants markers.
         VideoAnalyzer.shared.endBatch(
             flaggedEvents: ImportAlerts.flaggedCount(for: alertSnapshots))
+    }
+
+    /// Pop everything queued so far: deduped (a post-import incomplete retry
+    /// can queue the same fresh clip the import itself queued) and filtered
+    /// of anything the user deleted while it sat in the queue — touching a
+    /// deleted model's properties traps.
+    private func consumePending() -> (events: [Event], videos: [VideoRecording]) {
+        var seenEvents = Set<ObjectIdentifier>()
+        let events = pendingEvents.filter {
+            !$0.isDeleted && $0.modelContext != nil && seenEvents.insert(ObjectIdentifier($0)).inserted
+        }
+        var seenVideos = Set<ObjectIdentifier>()
+        let videos = pendingVideos.filter {
+            !$0.isDeleted && $0.modelContext != nil && seenVideos.insert(ObjectIdentifier($0)).inserted
+        }
+        pendingEvents = []
+        pendingVideos = []
+        return (events, videos)
     }
 
     /// Wrap up events a Cancel left unfinished: reveal any still hidden
