@@ -18,6 +18,13 @@ struct EventSummarySection: View {
 
     @Environment(\.modelContext) private var modelContext
 
+    /// Feedback under the generate button for runs that change nothing on
+    /// screen: greedy decoding regenerates identical text from identical
+    /// facts, and the deterministic no-activity paths return instantly, so
+    /// without this the tap looks dead (App Review 2.1a: every tap must
+    /// visibly respond). Cleared on the next run; auto-dismisses after a bit.
+    @State private var statusNote: String? = nil
+
     /// Observed so the card can say "scanning" while the post-import Vision
     /// pass is still working through this event's clips. Computed so the
     /// memberwise initializer stays non-private.
@@ -57,19 +64,38 @@ struct EventSummarySection: View {
                     }
                 }
                 .disabled(isGenerating)
+                if let statusNote {
+                    // TEXT: unchanged-summary / model-unavailable feedback
+                    Text(statusNote)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .task(id: statusNote) {
+                            try? await Task.sleep(for: .seconds(6))
+                            if self.statusNote == statusNote {
+                                self.statusNote = nil
+                            }
+                        }
+                }
             }
         }
     }
 
     private func generateSummary() async {
         isGenerating = true
+        statusNote = nil
         defer { isGenerating = false }
+        let previous = event.summary
         let text = await EventSummarizer.summarize(
             event: event,
             detection: nil,
             videos: matchedVideos()
         )
         event.summary = text
+        if let reason = EventSummarizer.unavailabilityExplanation {
+            statusNote = reason
+        } else if text == previous {
+            statusNote = "Summary is up to date — the detections in this event's clips haven't changed."
+        }
     }
 
     /// Clips whose recording window covers this event — their stored
