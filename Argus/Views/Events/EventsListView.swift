@@ -481,36 +481,21 @@ private struct EventsListRoot: View {
     private var importBanner: some View {
         if importFeedback.isImporting {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) {
-                    if importFeedback.totalEvents > 0 {
-                        // UI: determinate progress — one tick per event folder.
-                        ProgressView(value: Double(importFeedback.eventsProcessed),
-                                     total: Double(max(1, importFeedback.totalEvents)))
-                            .progressViewStyle(.linear)
-                            // LAYOUT: same as the analyzing bar below — shrinks
-                            // on a phone so the count stays on one line.
-                            .frame(minWidth: 40, idealWidth: 120, maxWidth: 120)
-                        // TEXT: in-flight import banner (counted)
-                        Text("Importing… \(importFeedback.eventsProcessed)/\(importFeedback.totalEvents)")
-                            .font(.callout.monospacedDigit())
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .layoutPriority(1)
-                    } else {
+                if importFeedback.totalEvents > 0 {
+                    // UI: determinate progress — one tick per event folder.
+                    // TEXT: in-flight import banner (counted)
+                    bannerProgressRow(
+                        value: Double(importFeedback.eventsProcessed) / Double(max(1, importFeedback.totalEvents)),
+                        labels: ["Importing… \(importFeedback.eventsProcessed)/\(importFeedback.totalEvents)"],
+                        startedAt: importFeedback.startedAt)
+                } else {
+                    HStack(spacing: 10) {
                         ProgressView().controlSize(.small)
                         Text("Importing…") // TEXT: in-flight import banner (counting)
+                            .font(.callout)
+                        Spacer(minLength: 0)
+                        bannerTimer(importFeedback.startedAt)
                     }
-                    if let started = importFeedback.startedAt {
-                        // UI: elapsed clock — ticks on its own via the .timer style.
-                        Text(started, style: .timer)
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    // BUTTON: cancel import — keeps everything imported so far.
-                    Button("Cancel") {
-                        EventsImportRunner.cancelImport()
-                    }
-                    .buttonStyle(.borderless)
                 }
                 if videoAnalyzer.isAnalyzing {
                     // TEXT: an import takes over this banner while a scan is
@@ -522,7 +507,16 @@ private struct EventsListRoot: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                // BUTTON: cancel import — keeps everything imported so far.
+                Button("Cancel") {
+                    EventsImportRunner.cancelImport()
+                }
+                .buttonStyle(.borderless)
+                .font(.callout)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 4)
             }
+            .frame(maxWidth: Self.progressBannerWidth)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .liquidGlassCard(cornerRadius: 12)
@@ -531,39 +525,23 @@ private struct EventsListRoot: View {
             // UI: clip-scan progress. Events stay hidden until analyzed, so
             // this doubles as "your import is on its way" feedback.
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 10) {
-                    ProgressView(value: videoAnalyzer.progress)
-                        .progressViewStyle(.linear)
-                        // LAYOUT: full 140 wherever there's room; on a phone
-                        // the bar gives up width so the count stays on one line.
-                        .frame(minWidth: 40, idealWidth: 140, maxWidth: 140)
-                    // TEXT: analyzing banner
-                    Text("Analyzing videos… \(videoAnalyzer.completedVideos)/\(videoAnalyzer.totalVideos)")
-                        .font(.callout.monospacedDigit())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .layoutPriority(1)
-                    if let started = videoAnalyzer.batchStartedAt {
-                        // UI: elapsed clock — ticks on its own via the .timer style.
-                        Text(started, style: .timer)
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                // LAYOUT: caption and buttons share a row when they fit;
-                // otherwise the buttons drop below, left aligned, instead of
-                // floating beside a wrapped caption.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        analyzingCaption
-                        analyzingButtons
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        analyzingCaption
-                        analyzingButtons
-                    }
-                }
+                // TEXT: analyzing banner — the short label takes over when a
+                // big count would squeeze the bar.
+                bannerProgressRow(
+                    value: videoAnalyzer.progress,
+                    labels: ["Analyzing videos… \(videoAnalyzer.completedVideos)/\(videoAnalyzer.totalVideos)",
+                             "Analyzing… \(videoAnalyzer.completedVideos)/\(videoAnalyzer.totalVideos)"],
+                    startedAt: videoAnalyzer.batchStartedAt)
+                // TEXT: analysis reads clips straight off the drive now that
+                // import doesn't copy them — unplugging mid-scan strands it.
+                Text("Keep the drive plugged in until analysis finishes.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                analyzingButtons
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 4)
             }
+            .frame(maxWidth: Self.progressBannerWidth)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .liquidGlassCard(cornerRadius: 12)
@@ -621,16 +599,45 @@ private struct EventsListRoot: View {
         }
     }
 
-    private var analyzingCaption: some View {
-        // TEXT: analysis reads clips straight off the drive now that
-        // import doesn't copy them — unplugging mid-scan strands it.
-        Text("Keep the drive plugged in until analysis finishes.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+    /// LAYOUT: cap on the progress banners' content width, so they fill a
+    /// phone but stay a compact card in a wide Mac window.
+    private static let progressBannerWidth: CGFloat = 400
+
+    /// Bar + count + clock on one line. The count and clock keep their full
+    /// width and the bar fills what's left. `labels` runs longest to
+    /// shortest; the first that leaves the bar a usable width is shown.
+    private func bannerProgressRow(value: Double, labels: [String], startedAt: Date?) -> some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(labels, id: \.self) { label in
+                HStack(spacing: 10) {
+                    ProgressView(value: value)
+                        .progressViewStyle(.linear)
+                        .frame(minWidth: 40, idealWidth: 60, maxWidth: .infinity)
+                    Text(label)
+                        .font(.callout.monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .layoutPriority(1)
+                    bannerTimer(startedAt)
+                }
+            }
+        }
+    }
+
+    /// UI: elapsed clock — ticks on its own via the .timer style.
+    @ViewBuilder
+    private func bannerTimer(_ startedAt: Date?) -> some View {
+        if let startedAt {
+            Text(startedAt, style: .timer)
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+        }
     }
 
     private var analyzingButtons: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 24) {
             // BUTTON: pause analysis — scanned clips keep their results;
             // the paused banner's Resume picks up the rest.
             Button("Pause") {
