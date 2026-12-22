@@ -253,14 +253,26 @@ class VideoAnalyzer {
         for _ in 0..<max(0, count) { tickBatch(label: label) }
     }
 
-    /// BUTTON: analyzing-banner Cancel. Clips already scanned keep their
-    /// results; Argus won't restart the scan on its own until the user
-    /// taps Resume or imports something (see ImportFollowUpScheduler).
+    /// BUTTON: analyzing-banner Pause. Clips already scanned keep their
+    /// results; the paused banner's Resume picks up the rest. Argus won't
+    /// restart the scan on its own until the user taps Resume or imports
+    /// something (see ImportFollowUpScheduler).
+    func requestPause() {
+        stopScanning(showResumeBanner: true)
+    }
+
+    /// BUTTON: analyzing-banner Cancel. Same stop and same keep-results
+    /// behavior, but no Resume banner afterwards — the rest stays unscanned
+    /// until a new import.
     func requestCancel() {
+        stopScanning(showResumeBanner: false)
+    }
+
+    private func stopScanning(showResumeBanner: Bool) {
         guard isAnalyzing else { return }
         cancelRequested = true
         activeScan?.cancel()
-        ImportFollowUpScheduler.shared.userPausedAnalysis()
+        ImportFollowUpScheduler.shared.userPausedAnalysis(showResumeBanner: showResumeBanner)
     }
 
     /// - Parameter flaggedEvents: how many events this pass surfaced
@@ -280,6 +292,13 @@ class VideoAnalyzer {
                                       title: "Analysis finished",
                                       body: body,
                                       onlyWhenInactive: true)
+            // In-app mirror of that notification: post() skips it while Argus
+            // is frontmost, so show the same line in the Events-tab banner
+            // instead. Not after a Pause/Cancel — the user stopped this pass
+            // themselves, and "finished" would claim work that didn't happen.
+            if !cancelRequested && ArgusNotifier.shared.isAppActive {
+                ImportFeedback.shared.message = body
+            }
         }
         isAnalyzing = false
         batchStartedAt = nil

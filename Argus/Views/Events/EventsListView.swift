@@ -87,9 +87,12 @@ private struct EventsListRoot: View {
     /// USB drive in the Files picker is a multi-step dance nobody discovers
     /// on their own. Later taps go straight to the picker.
     @AppStorage("hasSeenImportInstructions") private var hasSeenImportInstructions = false
-    /// Set when the user cancels analysis from the banner (see
+    /// Set when the user pauses analysis from the banner (see
     /// ImportFollowUpScheduler.pausedKey); shows the Resume banner.
     @AppStorage(ImportFollowUpScheduler.pausedKey) private var analysisPaused = false
+    /// Set by the banner's Cancel (vs Pause): analysis is stopped the same
+    /// way, but the paused banner stays hidden — no Resume nagging.
+    @AppStorage(ImportFollowUpScheduler.pausedBannerHiddenKey) private var pausedBannerHidden = false
     @State private var showImportInstructions = false
     /// Mode the instructions sheet's "Continue to import" resumes with.
     @State private var instructionsContinueMode: ImportPickerMode = .folder
@@ -477,31 +480,43 @@ private struct EventsListRoot: View {
     @ViewBuilder
     private var importBanner: some View {
         if importFeedback.isImporting {
-            HStack(spacing: 10) {
-                if importFeedback.totalEvents > 0 {
-                    // UI: determinate progress — one tick per event folder.
-                    ProgressView(value: Double(importFeedback.eventsProcessed),
-                                 total: Double(max(1, importFeedback.totalEvents)))
-                        .progressViewStyle(.linear)
-                        .frame(width: 120)
-                    // TEXT: in-flight import banner (counted)
-                    Text("Importing… \(importFeedback.eventsProcessed)/\(importFeedback.totalEvents)")
-                        .font(.callout.monospacedDigit())
-                } else {
-                    ProgressView().controlSize(.small)
-                    Text("Importing…") // TEXT: in-flight import banner (counting)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    if importFeedback.totalEvents > 0 {
+                        // UI: determinate progress — one tick per event folder.
+                        ProgressView(value: Double(importFeedback.eventsProcessed),
+                                     total: Double(max(1, importFeedback.totalEvents)))
+                            .progressViewStyle(.linear)
+                            .frame(width: 120)
+                        // TEXT: in-flight import banner (counted)
+                        Text("Importing… \(importFeedback.eventsProcessed)/\(importFeedback.totalEvents)")
+                            .font(.callout.monospacedDigit())
+                    } else {
+                        ProgressView().controlSize(.small)
+                        Text("Importing…") // TEXT: in-flight import banner (counting)
+                    }
+                    if let started = importFeedback.startedAt {
+                        // UI: elapsed clock — ticks on its own via the .timer style.
+                        Text(started, style: .timer)
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    // BUTTON: cancel import — keeps everything imported so far.
+                    Button("Cancel") {
+                        EventsImportRunner.cancelImport()
+                    }
+                    .buttonStyle(.borderless)
                 }
-                if let started = importFeedback.startedAt {
-                    // UI: elapsed clock — ticks on its own via the .timer style.
-                    Text(started, style: .timer)
-                        .font(.callout.monospacedDigit())
+                if videoAnalyzer.isAnalyzing {
+                    // TEXT: an import takes over this banner while a scan is
+                    // mid-batch; without this line the hidden progress read as
+                    // "importing cancelled my analysis". The scheduler really
+                    // does pause between events while the import runs — see
+                    // ImportFollowUpScheduler.drain.
+                    Text("Analysis is paused while the import runs — it resumes on its own.")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                // BUTTON: cancel import — keeps everything imported so far.
-                Button("Cancel") {
-                    EventsImportRunner.cancelImport()
-                }
-                .buttonStyle(.borderless)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -526,19 +541,32 @@ private struct EventsListRoot: View {
                             .font(.callout.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                    // BUTTON: cancel analysis — scanned clips keep their
-                    // results; Argus won't restart it at launch until Resume.
+                }
+                HStack(spacing: 12) {
+                    // TEXT: analysis reads clips straight off the drive now that
+                    // import doesn't copy them — unplugging mid-scan strands it.
+                    Text("Keep the drive plugged in until analysis finishes.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 12)
+                    // BUTTON: pause analysis — scanned clips keep their results;
+                    // the paused banner's Resume picks up the rest.
+                    Button("Pause") {
+                        videoAnalyzer.requestPause()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.callout)
+                    .disabled(videoAnalyzer.cancelRequested)
+                    // BUTTON: cancel analysis — same stop, but no Resume banner;
+                    // the rest stays unscanned until a new import or Resume
+                    // from Settings.
                     Button("Cancel") {
                         videoAnalyzer.requestCancel()
                     }
                     .buttonStyle(.borderless)
+                    .font(.callout)
                     .disabled(videoAnalyzer.cancelRequested)
                 }
-                // TEXT: analysis reads clips straight off the drive now that
-                // import doesn't copy them — unplugging mid-scan strands it.
-                Text("Keep the drive plugged in until analysis finishes.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -570,7 +598,7 @@ private struct EventsListRoot: View {
                     importFeedback.message = nil
                 }
             }
-        } else if analysisPaused {
+        } else if analysisPaused && !pausedBannerHidden {
             // UI: shown after the analyzing banner's Cancel, until the user
             // resumes or imports something (which lifts the pause).
             HStack(spacing: 10) {
@@ -632,7 +660,7 @@ private struct EventsListRoot: View {
             Button {
                 presentImportPicker(.folder)
             } label: {
-                Label("Import Sentry folder", systemImage: "square.and.arrow.down")
+                Label("Import folder", systemImage: "square.and.arrow.down")
                     .font(.title3.weight(.semibold))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 6)
@@ -660,7 +688,7 @@ private struct EventsListRoot: View {
             Button {
                 presentImportPicker(.folder)
             } label: {
-                Label("Import Sentry folder", systemImage: "square.and.arrow.down")
+                Label("Import folder", systemImage: "square.and.arrow.down")
                     .font(.title3.weight(.semibold))
                     .padding(.horizontal, 16)
                     .padding(.vertical, 6)

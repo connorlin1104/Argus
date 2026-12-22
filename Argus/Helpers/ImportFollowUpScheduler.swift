@@ -60,14 +60,21 @@ final class ImportFollowUpScheduler {
     /// imports something new.
     static let pausedKey = "analysisPausedByUser"
 
+    /// UserDefaults key: hide the "Analysis paused / Resume" banner. Set by
+    /// the banner's Cancel (which stops analysis for good, no resume
+    /// nagging), cleared by Pause. Auto-restart is governed by `pausedKey`
+    /// either way; this key only controls the banner.
+    static let pausedBannerHiddenKey = "analysisPauseBannerHidden"
+
     static var isPausedByUser: Bool {
         UserDefaults.standard.bool(forKey: pausedKey)
     }
 
-    /// Called by VideoAnalyzer.requestCancel. The running drain notices
-    /// `cancelRequested` and wraps up on its own.
-    func userPausedAnalysis() {
+    /// Called by VideoAnalyzer.requestPause / requestCancel. The running
+    /// drain notices `cancelRequested` and wraps up on its own.
+    func userPausedAnalysis(showResumeBanner: Bool = true) {
         UserDefaults.standard.set(true, forKey: Self.pausedKey)
+        UserDefaults.standard.set(!showResumeBanner, forKey: Self.pausedBannerHiddenKey)
     }
 
     /// Call when an import begins. Pauses any scheduled (not yet started)
@@ -172,6 +179,16 @@ final class ImportFollowUpScheduler {
         VideoAnalyzer.shared.beginBatch(total: matchedCount)
         var alertSnapshots: [ImportAlerts.Snapshot] = []
         for (index, chunk) in chunks.enumerated() {
+            // A new import reads the same drive this scan decodes from —
+            // racing it starves the decoder and the skipped clips made the
+            // import look like it had cancelled this pass. Hold between
+            // events until the import lands; its batch merges into the
+            // pending queues and drains right after this one.
+            while activeImports > 0 || EventsImportRunner.isImportRunning {
+                if VideoAnalyzer.shared.cancelRequested { break }
+                VideoAnalyzer.shared.currentTaskLabel = "Paused while importing…"
+                try? await Task.sleep(for: .seconds(1))
+            }
             if VideoAnalyzer.shared.cancelRequested {
                 abandon(chunks[index...].map(\.event), modelContext: modelContext)
                 break
