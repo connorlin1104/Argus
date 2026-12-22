@@ -87,8 +87,10 @@ struct SyncedMultiCamPlayerView: View {
     /// Removed in tearDown.
     @State var playbackErrorObservers: [NSObjectProtocol] = []
 
-    /// LAYOUT: Canonical camera display order. Only cameras present in `videos` show up.
-    let preferredCameraOrder: [String] = ["front", "left_repeater", "right_repeater", "back"]
+    /// LAYOUT: Canonical camera display order. Only cameras present in `videos`
+    /// show up. In the 2x2 grid this reads row by row: Front top-left, Rear
+    /// top-right, Left bottom-left, Right bottom-right.
+    let preferredCameraOrder: [String] = ["front", "back", "left_repeater", "right_repeater"]
 
     // === TUNING KNOBS ===
     /// LAYOUT: Max width of the 2x2 grid. Generous — on macOS the detail page
