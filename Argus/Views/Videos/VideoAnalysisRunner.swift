@@ -48,6 +48,8 @@ enum VideoAnalysisRunner {
     ) async -> Int {
         if manageBatch { analyzer.beginBatch(total: videos.count) }
         defer { if manageBatch { analyzer.endBatch() } }
+        analyzer.scansInFlight += 1
+        defer { analyzer.scansInFlight -= 1 }
 
         // Resolve bookmarks up front on the main actor; only Sendable data
         // (URL + FOV) crosses into the detection tasks.

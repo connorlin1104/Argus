@@ -223,7 +223,28 @@ class VideoAnalyzer {
 
     // MARK: - Batch progress
 
+    /// Runners holding the batch open. A manual scan and the post-import
+    /// drain can overlap; the banner closes when the last one ends.
+    private var batchOwners = 0
+    /// Clip scans currently inside VideoAnalysisRunner.runAnalysis. The
+    /// drain serializes on this instead of isAnalyzing — once it has
+    /// batch-joined, isAnalyzing can no longer tell "banner open" apart
+    /// from "decodes actually in flight".
+    var scansInFlight = 0
+
     func beginBatch(total: Int) {
+        batchOwners += 1
+        if isAnalyzing {
+            // A second runner joins the open batch (an import's follow-up
+            // landing during a manual scan, or vice versa): extend the tally
+            // so the banner keeps one continuous count instead of finishing
+            // and restarting at zero. The joiner is fresh user intent, so a
+            // stop requested against the old runner doesn't carry over.
+            totalVideos += total
+            progress = totalVideos > 0 ? Double(completedVideos) / Double(totalVideos) : 0
+            cancelRequested = false
+            return
+        }
         totalVideos = total
         completedVideos = 0
         progress = 0
@@ -289,6 +310,10 @@ class VideoAnalyzer {
     ///   the caller has no event context (the manual Videos-tab scan) — then
     ///   the notification stays the plain clip count.
     func endBatch(flaggedEvents: Int? = nil) {
+        // Last owner out closes the batch; an earlier finisher just hands
+        // the banner over to whoever is still scanning.
+        batchOwners = max(0, batchOwners - 1)
+        guard batchOwners == 0 else { return }
         // Only worth a ping if the user walked away mid-batch — they can
         // already see the progress chip when Argus is frontmost.
         if completedVideos > 0 {

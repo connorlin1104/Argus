@@ -115,17 +115,6 @@ final class ImportFollowUpScheduler {
         // reschedule us when it finishes.
         guard activeImports == 0, !isDraining else { return }
         drainTask = nil
-
-        // Wait out any manually started scan/summary run instead of dropping
-        // the batch (both runners are single-flight). The batch stays in the
-        // pending queues while we wait, so an import that starts meanwhile
-        // simply merges into it and its own finish reschedules the drain.
-        while VideoAnalyzer.shared.isAnalyzing || EventsImportRunner.autoSummaryRunner.isRunning {
-            try? await Task.sleep(for: .seconds(1))
-            if activeImports > 0 { return }
-        }
-        guard activeImports == 0, !isDraining else { return }
-
         isDraining = true
         defer {
             isDraining = false
@@ -175,8 +164,24 @@ final class ImportFollowUpScheduler {
             if batchOpen {
                 VideoAnalyzer.shared.extendBatch(by: matchedCount)
             } else {
+                // Join-aware: if a manual Videos-tab scan is mid-batch, this
+                // folds the round into its open banner count (one continuous
+                // tally) instead of waiting for it to finish and restarting
+                // the chip at zero.
                 VideoAnalyzer.shared.beginBatch(total: matchedCount)
                 batchOpen = true
+            }
+            // Serialize with any scan already decoding (the manual scan this
+            // round may have batch-joined, or a run still winding down):
+            // the count is already merged above, but stacking this round's
+            // decodes on top of its would double the concurrency.
+            while VideoAnalyzer.shared.scansInFlight > 0
+                    || EventsImportRunner.autoSummaryRunner.isRunning {
+                if VideoAnalyzer.shared.cancelRequested {
+                    abandon(chunks.map(\.event), modelContext: modelContext)
+                    break rounds
+                }
+                try? await Task.sleep(for: .seconds(1))
             }
             for (index, chunk) in chunks.enumerated() {
                 // A new import reads the same drive this scan decodes from —
