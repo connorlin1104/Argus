@@ -529,12 +529,15 @@ private struct EventsListRoot: View {
                 HStack(spacing: 10) {
                     ProgressView(value: videoAnalyzer.progress)
                         .progressViewStyle(.linear)
-                        .frame(width: 140)
+                        // LAYOUT: full 140 wherever there's room; on a phone
+                        // the bar gives up width so the count stays on one line.
+                        .frame(minWidth: 40, idealWidth: 140, maxWidth: 140)
                     // TEXT: analyzing banner
                     Text("Analyzing videos… \(videoAnalyzer.completedVideos)/\(videoAnalyzer.totalVideos)")
                         .font(.callout.monospacedDigit())
-                        .lineLimit(2)
+                        .lineLimit(1)
                         .minimumScaleFactor(0.8)
+                        .layoutPriority(1)
                     if let started = videoAnalyzer.batchStartedAt {
                         // UI: elapsed clock — ticks on its own via the .timer style.
                         Text(started, style: .timer)
@@ -542,29 +545,18 @@ private struct EventsListRoot: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                HStack(spacing: 12) {
-                    // TEXT: analysis reads clips straight off the drive now that
-                    // import doesn't copy them — unplugging mid-scan strands it.
-                    Text("Keep the drive plugged in until analysis finishes.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    // BUTTON: pause analysis — scanned clips keep their results;
-                    // the paused banner's Resume picks up the rest.
-                    Button("Pause") {
-                        videoAnalyzer.requestPause()
+                // LAYOUT: caption and buttons share a row when they fit;
+                // otherwise the buttons drop below, left aligned, instead of
+                // floating beside a wrapped caption.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        analyzingCaption
+                        analyzingButtons
                     }
-                    .buttonStyle(.borderless)
-                    .font(.callout)
-                    .disabled(videoAnalyzer.cancelRequested)
-                    // BUTTON: cancel analysis — same stop, but no Resume banner;
-                    // the rest stays unscanned until a new import or Resume
-                    // from Settings.
-                    Button("Cancel") {
-                        videoAnalyzer.requestCancel()
+                    VStack(alignment: .leading, spacing: 8) {
+                        analyzingCaption
+                        analyzingButtons
                     }
-                    .buttonStyle(.borderless)
-                    .font(.callout)
-                    .disabled(videoAnalyzer.cancelRequested)
                 }
             }
             .padding(.horizontal, 16)
@@ -622,6 +614,33 @@ private struct EventsListRoot: View {
             .liquidGlassCard(cornerRadius: 12)
             .padding(.bottom, 8)
         }
+    }
+
+    private var analyzingCaption: some View {
+        // TEXT: analysis reads clips straight off the drive now that
+        // import doesn't copy them — unplugging mid-scan strands it.
+        Text("Keep the drive plugged in until analysis finishes.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    private var analyzingButtons: some View {
+        HStack(spacing: 12) {
+            // BUTTON: pause analysis — scanned clips keep their results;
+            // the paused banner's Resume picks up the rest.
+            Button("Pause") {
+                videoAnalyzer.requestPause()
+            }
+            // BUTTON: cancel analysis — same stop, but no Resume banner;
+            // the rest stays unscanned until a new import or Resume
+            // from Settings.
+            Button("Cancel") {
+                videoAnalyzer.requestCancel()
+            }
+        }
+        .buttonStyle(.borderless)
+        .font(.callout)
+        .disabled(videoAnalyzer.cancelRequested)
     }
 
     // MARK: - Empty state
